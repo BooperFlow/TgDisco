@@ -83,6 +83,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
+      # Самой проверке они не нужны, но поломка должна всплыть здесь, а не в релизе.
+      - run: .github/setup-tools.sh
+        shell: bash
       - run: rustup component add clippy
       - run: mkdir -p ui/dist && touch ui/dist/index.html
         shell: bash

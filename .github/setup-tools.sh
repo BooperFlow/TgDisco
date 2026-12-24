@@ -11,6 +11,11 @@ fetch() { # адрес, sha256
   echo "$2  $tmp/file" | sha256sum -c - >/dev/null
 }
 
+# В Git Bash на Windows нет unzip, зато на машинах GitHub есть 7-Zip.
+unpack() {
+  (cd "$bin" && 7z x -y "$(cygpath -w "$tmp/file")" >/dev/null)
+}
+
 case "$(uname -s)" in
   Linux)
     fetch "$tauri/cargo-tauri-x86_64-unknown-linux-gnu.tgz" 057983293b14d88b29331f96b2e57ce9780f887e7a0b76e255844924f83118dc
@@ -20,9 +25,9 @@ case "$(uname -s)" in
     ;;
   *)
     fetch "$tauri/cargo-tauri-x86_64-pc-windows-msvc.zip" 39636fa68bc00f13dd610fb57688f292e93742978cc35395f2f1be7c540b88a1
-    unzip -oq "$tmp/file" -d "$bin"
+    unpack
     fetch "$trunk/trunk-x86_64-pc-windows-msvc.zip" d8bb35a396c6bc3df97ce108b945cb4b2f15f71b8be0972efd48b5e02664bcef
-    unzip -oq "$tmp/file" -d "$bin"
+    unpack
     ;;
 esac
 rustup target add wasm32-unknown-unknown

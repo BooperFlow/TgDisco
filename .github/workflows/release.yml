@@ -28,6 +28,7 @@ jobs:
     needs: version
     environment: release
     strategy:
+      fail-fast: false
       matrix:
         include:
           # Старая система — чтобы сборка запускалась и на дистрибутивах постарше.
