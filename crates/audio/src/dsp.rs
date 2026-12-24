@@ -1,9 +1,10 @@
 //! Цепочка обработки микрофона.
 //!
-//! Порядок: усиление → WebRTC APM (эхо, шум, автогромкость) → срез низа → RNNoise →
-//! эквалайзер → гейт → компрессор → лимитер. Гейт стоит после шумодава, чтобы его порог
-//! сравнивался с уже очищенным сигналом, а срез низа — до RNNoise: тот плохо узнаёт
-//! сетевой гул.
+//! Порядок: усиление → WebRTC APM (эхо, лёгкий шумодав) → срез низа → нейросеть →
+//! автогромкость → эквалайзер → гейт → компрессор → лимитер. Автогромкость и гейт стоят после
+//! шумодава: иначе первая поднимала бы и шум, а порог второго сравнивался бы с ним же.
+
+use std::time::Instant;
 
 use nnnoiseless::DenoiseState;
 use sonora::config::{
@@ -13,12 +14,14 @@ use sonora::config::{
 use sonora::{AudioProcessing, Config, StreamConfig};
 use tgd_shared::{MicLevel, NoiseSuppression, VoiceProcessing};
 
+use crate::deep_filter::DeepFilter;
 use crate::{FRAME, SAMPLE_RATE, db_to_gain, peak};
 
 pub struct VoiceChain {
     settings: VoiceProcessing,
     apm: AudioProcessing,
-    rnnoise: Box<DenoiseState<'static>>,
+    auto_gain: AudioProcessing,
+    voice: VoiceFilter,
     high_pass: Biquad,
     eq: [Biquad; 3],
     gate: Gate,
@@ -31,7 +34,8 @@ impl VoiceChain {
         let mono = StreamConfig::new(SAMPLE_RATE, 1);
         let mut chain = Self {
             apm: AudioProcessing::builder().capture_config(mono).render_config(mono).build(),
-            rnnoise: DenoiseState::new(),
+            auto_gain: AudioProcessing::builder().capture_config(mono).build(),
+            voice: VoiceFilter::new(),
             high_pass: Biquad::identity(),
             eq: [Biquad::identity(); 3],
             gate: Gate::new(),
@@ -45,21 +49,23 @@ impl VoiceChain {
 
     pub fn configure(&mut self, settings: VoiceProcessing) {
         let noise = match settings.noise {
-            NoiseSuppression::Off => None,
-            // Ровное шипение RNNoise почти не трогает, его снимает WebRTC.
-            NoiseSuppression::Neural => Some(NoiseSuppressionLevel::Low),
-            NoiseSuppression::Standard | NoiseSuppression::Maximum => {
-                Some(NoiseSuppressionLevel::High)
-            }
+            // Нейросеть лучше работает с нетронутым звуком: следы другого шумодава ей мешают.
+            NoiseSuppression::Off | NoiseSuppression::Neural | NoiseSuppression::Maximum => None,
+            NoiseSuppression::Standard => Some(NoiseSuppressionLevel::High),
+        };
+        let pipeline = || sonora::config::Pipeline {
+            maximum_internal_processing_rate: sonora::config::MaxProcessingRate::Rate48kHz,
+            ..Default::default()
         };
         self.apm.apply_config(Config {
-            pipeline: sonora::config::Pipeline {
-                maximum_internal_processing_rate: sonora::config::MaxProcessingRate::Rate48kHz,
-                ..Default::default()
-            },
+            pipeline: pipeline(),
             high_pass_filter: settings.echo_cancellation.then(HighPassFilter::default),
             echo_canceller: settings.echo_cancellation.then(EchoCanceller::default),
             noise_suppression: noise.map(|level| ApmNoise { level, ..Default::default() }),
+            ..Default::default()
+        });
+        self.auto_gain.apply_config(Config {
+            pipeline: pipeline(),
             gain_controller2: settings.auto_gain.then(|| GainController2 {
                 adaptive_digital: Some(AdaptiveDigital {
                     max_gain_db: 30.0,
@@ -92,21 +98,33 @@ impl VoiceChain {
         }
     }
 
-    /// Обрабатывает кадр на месте.
-    pub fn process(&mut self, frame: &mut [f32; FRAME]) -> MicLevel {
+    /// Усиление, эхо и лёгкий шумодав. Возвращает громкость до обработки.
+    fn prepare(&mut self, frame: &mut [f32; FRAME]) -> f32 {
         let gain = db_to_gain(self.settings.input_gain_db);
         frame.iter_mut().for_each(|s| *s *= gain);
         let input = peak(frame).min(1.0);
-
         let source = *frame;
         let _ = self.apm.process_capture_f32(&[&source], &mut [frame]);
+        input
+    }
 
+    /// Кадр, который никто не услышит: микрофон выключен или рация не нажата. Нейросеть, самая
+    /// дорогая часть, отдыхает. Эхоподавитель продолжает слушать, иначе после включения
+    /// микрофона он заново учился бы около секунды.
+    pub fn idle(&mut self, frame: &mut [f32; FRAME]) -> MicLevel {
+        let input = self.prepare(frame);
+        self.voice.pause();
+        MicLevel { input, output: 0.0, open: false }
+    }
+
+    /// Обрабатывает кадр на месте.
+    pub fn process(&mut self, frame: &mut [f32; FRAME]) -> MicLevel {
+        let input = self.prepare(frame);
         self.high_pass.process(frame);
-        if matches!(self.settings.noise, NoiseSuppression::Neural | NoiseSuppression::Maximum) {
-            // RNNoise ждёт амплитуду 16-битного звука.
-            let scaled = frame.map(|s| s * 32768.0);
-            self.rnnoise.process_frame(frame, &scaled);
-            frame.iter_mut().for_each(|s| *s /= 32768.0);
+        self.voice.process(self.settings.noise, frame);
+        if self.settings.auto_gain {
+            let source = *frame;
+            let _ = self.auto_gain.process_capture_f32(&[&source], &mut [frame]);
         }
 
         for band in &mut self.eq {
@@ -122,6 +140,85 @@ impl VoiceChain {
         }
         self.limiter.process(frame);
         MicLevel { input, output: peak(frame), open }
+    }
+}
+
+/// Нейросетевой шумодав: DeepFilterNet3, а пока он не готов или если устройство за ним не
+/// успевает — RNNoise, который легче раз в десять.
+struct VoiceFilter {
+    light: Box<DenoiseState<'static>>,
+    deep: Option<DeepFilter>,
+    /// Средняя длительность обработки кадра, мс.
+    cost: f32,
+    too_slow: bool,
+    paused: bool,
+}
+
+impl VoiceFilter {
+    /// Кадр длится 10 мс, то есть это четверть ядра. Обычно хватает десятой части; кому нужно
+    /// больше, тем важнее игра и батарея. В проверках соседние тесты занимают весь процессор.
+    const LIMIT_MS: f32 = if cfg!(test) { 1000.0 } else { 2.5 };
+
+    fn new() -> Self {
+        Self { light: DenoiseState::new(), deep: None, cost: 0.0, too_slow: false, paused: false }
+    }
+
+    fn process(&mut self, mode: NoiseSuppression, frame: &mut [f32; FRAME]) {
+        self.paused = false;
+        match mode {
+            NoiseSuppression::Off | NoiseSuppression::Standard => {}
+            NoiseSuppression::Neural => {
+                if !self.deep(frame) {
+                    self.light(frame);
+                }
+            }
+            NoiseSuppression::Maximum => {
+                self.deep(frame);
+                self.light(frame);
+            }
+        }
+    }
+
+    fn pause(&mut self) {
+        if std::mem::replace(&mut self.paused, true) {
+            return;
+        }
+        // Внутри остаётся недавний звук: после паузы собеседники не должны его услышать.
+        self.light = DenoiseState::new();
+        if let Some(deep) = &mut self.deep {
+            deep.forget();
+        }
+    }
+
+    fn deep(&mut self, frame: &mut [f32; FRAME]) -> bool {
+        if self.too_slow {
+            return false;
+        }
+        if self.deep.is_none() {
+            self.deep = DeepFilter::new();
+        }
+        let Some(deep) = &mut self.deep else { return false };
+        let started = Instant::now();
+        if let Err(error) = deep.process(frame) {
+            tracing::warn!("шумодав остановлен: {error:#}");
+            self.too_slow = true;
+            return true;
+        }
+        // Среднее примерно за две секунды: одиночные заминки не в счёт.
+        self.cost += (started.elapsed().as_secs_f32() * 1000.0 - self.cost) * 0.005;
+        if self.cost > Self::LIMIT_MS {
+            tracing::warn!("шумодав занимает {:.1} мс из 10, включаем лёгкий", self.cost);
+            self.too_slow = true;
+            self.deep = None;
+        }
+        true
+    }
+
+    fn light(&mut self, frame: &mut [f32; FRAME]) {
+        // RNNoise ждёт амплитуду 16-битного звука.
+        let scaled = frame.map(|s| s * 32768.0);
+        self.light.process_frame(frame, &scaled);
+        frame.iter_mut().for_each(|s| *s /= 32768.0);
     }
 }
 
@@ -320,12 +417,22 @@ mod tests {
         rms(&tail)
     }
 
+    /// Сеть готовится в отдельном потоке, до этого работает лёгкий шумодав.
+    fn wait_for_the_network() {
+        let started = Instant::now();
+        while DeepFilter::new().is_none() {
+            assert!(started.elapsed().as_secs() < 60, "сеть не запустилась");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn denoisers_remove_noise() {
         use NoiseSuppression::*;
+        wait_for_the_network();
         // Ожидаемое ослабление, дБ: шорох комнаты и тихое шипение предусилителя.
         for (mode, room_db, hiss_db) in
-            [(Standard, 12.0, 12.0), (Neural, 30.0, 6.0), (Maximum, 30.0, 14.0)]
+            [(Standard, 12.0, 12.0), (Neural, 30.0, 20.0), (Maximum, 30.0, 20.0)]
         {
             let settings =
                 VoiceProcessing { noise: mode, auto_gain: false, ..Preset::Clear.processing() };
@@ -344,6 +451,48 @@ mod tests {
                 let after = run(settings.clone(), 5, make());
                 let reduction = 20.0 * (before / after.max(1e-9)).log10();
                 assert!(reduction > expected, "{mode:?}, {name}: {reduction:.1} дБ");
+            }
+        }
+    }
+
+    #[test]
+    fn typing_is_not_heard() {
+        wait_for_the_network();
+        let settings = VoiceProcessing { gate: false, ..Preset::Clear.processing() };
+        let make = || {
+            let mut seed = 77u64;
+            move |i: usize| {
+                // Щелчок клавиши раз в 125 мс: резкое начало и быстрое затухание.
+                let t = (i % 6_000) as f32 / SAMPLE_RATE as f32;
+                let ring = (2_100.0 * t * std::f32::consts::TAU).sin();
+                (0.6 * white(&mut seed) + 0.5 * ring) * (-t * 260.0).exp() * 0.25
+            }
+        };
+        let before = rms(&(0..48_000).map(make()).collect::<Vec<_>>());
+        // Автогромкость включена: она не должна вытягивать остатки щелчков обратно.
+        let after = run(settings, 4, make());
+        let reduction = 20.0 * (before / after.max(1e-9)).log10();
+        assert!(reduction > 25.0, "{reduction:.1} дБ");
+    }
+
+    #[test]
+    fn nothing_said_before_muting_is_heard_after() {
+        wait_for_the_network();
+        for noise in [NoiseSuppression::Neural, NoiseSuppression::Maximum] {
+            let settings = VoiceProcessing { noise, gate: false, ..Preset::Clear.processing() };
+            let mut chain = VoiceChain::new(settings);
+            for f in 0..100 {
+                let tone = |i: usize| ((f * FRAME + i) as f32 * 0.05).sin() * 0.5;
+                chain.process(&mut std::array::from_fn(tone));
+            }
+            for _ in 0..10 {
+                let level = chain.idle(&mut [0.0; FRAME]);
+                assert!(!level.open && level.output == 0.0);
+            }
+            for _ in 0..5 {
+                let mut frame = [0.0; FRAME];
+                chain.process(&mut frame);
+                assert!(peak(&frame) < 0.001, "{noise:?}: {}", peak(&frame));
             }
         }
     }

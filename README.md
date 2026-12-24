@@ -159,4 +159,5 @@ cargo test --workspace
 
 ## Лицензия
 
-[GPL-3.0](LICENSE)
+[GPL-3.0](LICENSE). Веса шумодава — [DeepFilterNet3](crates/audio/model/README.md), автор Hendrik
+Schröter, лицензия MIT.

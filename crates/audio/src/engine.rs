@@ -368,10 +368,13 @@ impl MicrophoneState {
             played.iter().for_each(|f| self.chain.feed_playback(f));
         }
 
-        let mut frame = *frame;
-        let mut level = self.chain.process(&mut frame);
-
         let transmit = !shared.muted.load(Relaxed) && self.push_to_talk_open();
+        let in_call = shared.in_call.load(Relaxed);
+        let recording = shared.note.lock().is_some();
+        let heard = mic_test || recording || (transmit && in_call);
+        let mut frame = *frame;
+        let mut level =
+            if heard { self.chain.process(&mut frame) } else { self.chain.idle(&mut frame) };
         level.open &= transmit;
         (shared.callbacks.level)(level);
 
@@ -384,7 +387,7 @@ impl MicrophoneState {
         {
             note.extend(frame.map(to_i16));
         }
-        if transmit && shared.in_call.load(Relaxed) {
+        if transmit && in_call {
             (shared.callbacks.voice)(&frame.map(to_i16));
         }
     }

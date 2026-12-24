@@ -567,6 +567,9 @@ pub fn NoiseChoice() -> impl IntoView {
                 >{noise.label()}</button>
             }).collect_view()}
         </div>
+        <p class="hint">
+            {move || app.settings.with(|s| s.audio.processing.noise.description())}
+        </p>
     }
 }
 

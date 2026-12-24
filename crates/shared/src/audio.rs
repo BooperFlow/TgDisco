@@ -31,9 +31,9 @@ pub enum NoiseSuppression {
     Off,
     /// Классический спектральный подавитель WebRTC: ровный гул, вентиляторы.
     Standard,
-    /// Нейросеть RNNoise: клавиатура, посуда, улица.
+    /// Нейросеть DeepFilterNet3: клавиатура, посуда, улица.
     Neural,
-    /// RNNoise поверх WebRTC — для совсем шумных мест, слегка меняет тембр.
+    /// Две нейросети подряд — для совсем шумных мест, слегка меняет тембр.
     Maximum,
 }
 
@@ -46,6 +46,19 @@ impl NoiseSuppression {
             Self::Standard => "Обычный",
             Self::Neural => "Нейросеть",
             Self::Maximum => "Максимум",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Off => "Собеседники слышат микрофон как есть.",
+            Self::Standard => {
+                "Убирает ровный гул: вентилятор, кондиционер. Почти не нагружает процессор."
+            }
+            Self::Neural => {
+                "Оставляет только голос: глушит клавиатуру, мышь, посуду и улицу. Отдыхает, пока вы молчите."
+            }
+            Self::Maximum => "Для очень шумных мест. Голос может звучать немного глуше.",
         }
     }
 }
@@ -139,12 +152,7 @@ impl Preset {
                 ..base
             },
             Self::Gaming => VoiceProcessing { gate: true, high_pass_hz: 100.0, ..base },
-            Self::Speakers => VoiceProcessing {
-                noise: NoiseSuppression::Standard,
-                gate: true,
-                high_pass_hz: 100.0,
-                ..base
-            },
+            Self::Speakers => VoiceProcessing { gate: true, high_pass_hz: 100.0, ..base },
             Self::Podcast => VoiceProcessing {
                 echo_cancellation: false,
                 noise: NoiseSuppression::Standard,
