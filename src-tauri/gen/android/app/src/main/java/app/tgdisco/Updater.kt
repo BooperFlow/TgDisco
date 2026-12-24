@@ -74,10 +74,6 @@ internal object Updater {
         val params =
             PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(context.packageName)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            // Со второго обновления система вправе не спрашивать: приложение ставит само себя.
-            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-        }
         val file = File(path)
         installer.openSession(installer.createSession(params)).use { session ->
             session.openWrite("TgDisco.apk", 0, file.length()).use { out ->
