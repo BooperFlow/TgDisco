@@ -7096,7 +7096,9 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "jni 0.21.1",
+ "log",
  "ntgcalls",
+ "ntgcalls-sys",
  "serde_json",
  "str0m",
  "tgd-shared",

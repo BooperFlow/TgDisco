@@ -1,6 +1,9 @@
+use std::borrow::Cow;
+use std::ffi::{CStr, c_char, c_void};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::LazyLock;
+use std::sync::atomic::AtomicU32;
 use std::task::{Context, Poll};
 
 use anyhow::Result;
@@ -8,11 +11,37 @@ use ntgcalls::{
     AudioDescription, Codec, Format, FrameData, MediaDescription, MediaSegmentPartStatus,
     MediaSource, NTgCalls, SsrcGroup, StreamDevice, StreamMode, VideoDescription, VideoRotation,
 };
+use ntgcalls_sys as sys;
 use tgd_shared::{VideoSource, VideoSources};
+use tokio::sync::watch;
+use tokio::time::{sleep, timeout};
 
 use crate::*;
 
-pub struct CallEngine(NTgCalls);
+pub struct CallEngine(NTgCalls, Arc<Reporter>);
+
+/// Сколько раз открывался канал данных: он открывается сразу после соединения.
+static OPENED: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+
+/// Записи библиотеки уходят в `log`: по ним видно, почему не устанавливается связь.
+unsafe extern "C" fn log_line(message: sys::ntg_log_message, _: *mut c_void) {
+    let text = |text: *const c_char| match text.is_null() {
+        true => Cow::Borrowed(""),
+        // SAFETY: библиотека передаёт строки C, которые живут до конца вызова.
+        false => unsafe { CStr::from_ptr(text) }.to_string_lossy(),
+    };
+    let line = text(message.message);
+    if line.starts_with("Data channel opened") {
+        OPENED.send_modify(|count| *count += 1);
+    }
+    let level = match message.level {
+        sys::NTG_LOG_ERROR => log::Level::Error,
+        sys::NTG_LOG_WARNING => log::Level::Warn,
+        sys::NTG_LOG_INFO => log::Level::Info,
+        _ => log::Level::Debug,
+    };
+    log::log!(target: "ntgcalls", level, "{}:{} {line}", text(message.file), message.line);
+}
 
 // SAFETY: каждый метод `NTgCalls` принимает `&self`, копирует указатель на экземпляр и
 // выполняет вызов C в `spawn_blocking`; сам экземпляр защищён мьютексами библиотеки.
@@ -40,12 +69,12 @@ impl CallEngine {
         #[cfg(target_os = "linux")]
         NTgCalls::enable_glib_loop(false)?;
 
-        // Записи библиотеки уходят в `log`: по ним видно, почему не устанавливается связь.
-        ntgcalls::init_logging();
-        let handler = std::sync::Arc::new(handler);
+        // SAFETY: функция живёт всё время программы и не ждёт данных.
+        unsafe { sys::ntg_set_log_callback(Some(log_line), std::ptr::null_mut()) };
+        let reporter = Reporter::new(handler);
         let mut calls = NTgCalls::new();
 
-        let emit = handler.clone();
+        let events = reporter.clone();
         calls.on_connection_change(move |chat, info| {
             use ntgcalls::ConnectionState::*;
             let state = match info.state {
@@ -55,10 +84,10 @@ impl CallEngine {
                 Closed => ConnectionState::Closed,
             };
             let presentation = info.kind == ntgcalls::ConnectionKind::Presentation;
-            emit(EngineEvent::Connection { chat, presentation, state });
+            events.emit(EngineEvent::Connection { chat, presentation, state });
         });
 
-        let emit = handler.clone();
+        let events = reporter.clone();
         calls.on_frames(move |_, mode, device, frames| {
             let source = |ssrc: i64| match (mode, device) {
                 (StreamMode::Playback, _) => FrameSource::Remote(ssrc as u32),
@@ -73,7 +102,7 @@ impl CallEngine {
                             .filter(|f| f.frame_data.codec == Codec::Pcm)
                             .map(|f| (f.ssrc as u32, bytes_to_pcm(&f.data)))
                             .collect();
-                        emit(EngineEvent::Audio(audio));
+                        events.emit(EngineEvent::Audio(audio));
                     }
                 }
                 StreamDevice::Camera | StreamDevice::Screen => {
@@ -81,7 +110,7 @@ impl CallEngine {
                         if frame.frame_data.codec != Codec::I420 {
                             continue;
                         }
-                        emit(EngineEvent::Video(VideoFrame {
+                        events.emit(EngineEvent::Video(VideoFrame {
                             source: source(frame.ssrc),
                             width: frame.frame_data.width.into(),
                             height: frame.frame_data.height.into(),
@@ -93,21 +122,26 @@ impl CallEngine {
             }
         });
 
-        let emit = handler.clone();
+        let events = reporter.clone();
         calls.on_stream_end(move |chat, _, device| match device {
-            StreamDevice::Screen => emit(EngineEvent::CaptureEnded { chat, screen: true }),
-            StreamDevice::Camera => emit(EngineEvent::CaptureEnded { chat, screen: false }),
+            StreamDevice::Screen => events.emit(EngineEvent::CaptureEnded { chat, screen: true }),
+            StreamDevice::Camera => events.emit(EngineEvent::CaptureEnded { chat, screen: false }),
             StreamDevice::Microphone | StreamDevice::Speaker => {}
         });
 
-        let emit = handler.clone();
-        calls.on_request_participants(move |chat, _| emit(EngineEvent::UnknownSpeaker { chat }));
+        let events = reporter.clone();
+        calls.on_request_participants(move |chat, _| {
+            events.emit(EngineEvent::UnknownSpeaker { chat })
+        });
 
-        let emit = handler.clone();
-        calls.on_request_broadcast_timestamp(move |chat| emit(EngineEvent::BroadcastTime { chat }));
+        let events = reporter.clone();
+        calls.on_request_broadcast_timestamp(move |chat| {
+            events.emit(EngineEvent::BroadcastTime { chat });
+        });
 
+        let events = reporter.clone();
         calls.on_request_broadcast_part(move |chat, r| {
-            handler(EngineEvent::BroadcastPart {
+            events.emit(EngineEvent::BroadcastPart {
                 chat,
                 request: PartRequest {
                     segment_id: r.segment_id,
@@ -125,7 +159,7 @@ impl CallEngine {
             })
         });
 
-        Ok(Self(calls))
+        Ok(Self(calls, reporter))
     }
 
     /// Начинает звонок и возвращает параметры для `phone.joinGroupCall`.
@@ -134,7 +168,20 @@ impl CallEngine {
     }
 
     pub async fn connect(&self, chat: i64, params: &str, presentation: bool) -> Result<()> {
-        Ok(Portable(self.0.connect(chat, params, presentation)).await?)
+        let mut opened = OPENED.subscribe();
+        let id = self.1.expect(chat, presentation);
+        Portable(self.0.connect(chat, params, presentation)).await?;
+        let reporter = self.1.clone();
+        tokio::spawn(async move {
+            let opened = async {
+                let _ = opened.changed().await;
+                // Обычно библиотека успевает сказать сама.
+                sleep(Duration::from_millis(500)).await;
+            };
+            let _ = timeout(SILENCE, opened).await;
+            reporter.settle(chat, presentation, id);
+        });
+        Ok(())
     }
 
     pub async fn init_presentation(&self, chat: i64) -> Result<String> {
@@ -142,10 +189,13 @@ impl CallEngine {
     }
 
     pub async fn stop_presentation(&self, chat: i64) -> Result<()> {
+        self.1.forget(chat, true);
         Ok(Portable(self.0.stop_presentation(chat)).await?)
     }
 
     pub async fn stop(&self, chat: i64) -> Result<()> {
+        self.1.forget(chat, false);
+        self.1.forget(chat, true);
         Ok(Portable(self.0.stop(chat)).await?)
     }
 

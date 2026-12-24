@@ -1,6 +1,6 @@
 //! Мост к `app.tgdisco.CallBridge` (Kotlin), который держит Java-обёртку NTgCalls.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, anyhow};
 use jni::objects::{
@@ -19,7 +19,7 @@ struct Java {
 }
 
 static JAVA: OnceLock<Java> = OnceLock::new();
-static HANDLER: OnceLock<Arc<EventHandler>> = OnceLock::new();
+static REPORTER: OnceLock<Arc<Reporter>> = OnceLock::new();
 
 pub struct CallEngine(());
 
@@ -61,7 +61,7 @@ fn string(env: &mut JNIEnv, value: JObject) -> jni::errors::Result<String> {
 
 impl CallEngine {
     pub fn new(handler: EventHandler) -> Result<Self> {
-        HANDLER.set(Arc::new(handler)).map_err(|_| anyhow!("движок звонков уже создан"))?;
+        REPORTER.set(Reporter::new(handler)).map_err(|_| anyhow!("движок звонков уже создан"))?;
         Ok(Self(()))
     }
 
@@ -77,6 +77,8 @@ impl CallEngine {
 
     pub async fn connect(&self, chat: i64, params: &str, presentation: bool) -> Result<()> {
         let params = params.to_owned();
+        let reporter = REPORTER.get().context("движок звонков ещё не создан")?;
+        let id = reporter.expect(chat, presentation);
         blocking(move |env, bridge| {
             let params = env.new_string(params)?;
             env.call_static_method(
@@ -87,7 +89,12 @@ impl CallEngine {
             )?
             .v()
         })
-        .await
+        .await?;
+        tokio::spawn(async move {
+            tokio::time::sleep(SILENCE).await;
+            reporter.settle(chat, presentation, id);
+        });
+        Ok(())
     }
 
     pub async fn init_presentation(&self, chat: i64) -> Result<String> {
@@ -106,10 +113,13 @@ impl CallEngine {
     }
 
     pub async fn stop_presentation(&self, chat: i64) -> Result<()> {
+        forget(chat, true);
         self.simple("stopPresentation", chat).await
     }
 
     pub async fn stop(&self, chat: i64) -> Result<()> {
+        forget(chat, false);
+        forget(chat, true);
         self.simple("stop", chat).await
     }
 
@@ -385,9 +395,15 @@ pub mod platform {
     }
 }
 
+fn forget(chat: i64, presentation: bool) {
+    if let Some(reporter) = REPORTER.get() {
+        reporter.forget(chat, presentation);
+    }
+}
+
 fn emit(event: EngineEvent) {
-    if let Some(handler) = HANDLER.get() {
-        handler(event);
+    if let Some(reporter) = REPORTER.get() {
+        reporter.emit(event);
     }
 }
 
