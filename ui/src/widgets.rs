@@ -50,6 +50,8 @@ pub enum Icon {
     Keyboard,
     Play,
     Pause,
+    Disk,
+    Power,
 }
 
 #[component]
@@ -128,6 +130,8 @@ pub fn Glyph(icon: Icon) -> impl IntoView {
         Icon::Keyboard => &["M3 6h18v12H3z", "M7 10v.1M11 10v.1M15 10v.1M8 14h8"],
         Icon::Play => &["M8 5l11 7-11 7z"],
         Icon::Pause => &["M9 5v14M15 5v14"],
+        Icon::Disk => &["M4 6h16v5H4zM4 13h16v5H4z", "M7.500 8.500v.1M7.500 15.500v.1"],
+        Icon::Power => &["M12 4v8", "M7 7a7.500 7.500 0 1 0 10 0"],
     };
     view! {
         <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
@@ -220,6 +224,74 @@ pub fn Toggle(
                 on:change=move |event| on_change(event_target_checked(&event))
             />
         </label>
+    }
+}
+
+/// Выбор одного из списка.
+#[component]
+pub fn Choice<T>(
+    #[prop(into)] label: String,
+    #[prop(optional, into)] hint: String,
+    options: Vec<(T, String)>,
+    #[prop(into)] value: Signal<T>,
+    on_change: impl Fn(T) + 'static,
+) -> impl IntoView
+where
+    T: Copy + PartialEq + Send + Sync + 'static,
+{
+    let choices: Vec<T> = options.iter().map(|(choice, _)| *choice).collect();
+    view! {
+        <label class="row">
+            <span class="row-text">
+                {label}
+                {(!hint.is_empty()).then(|| view! { <small>{hint}</small> })}
+            </span>
+            <select on:change=move |event| {
+                let index = event_target_value(&event).parse::<usize>().ok();
+                if let Some(choice) = index.and_then(|index| choices.get(index)) {
+                    on_change(*choice);
+                }
+            }>
+                {options.into_iter().enumerate().map(|(index, (choice, name))| view! {
+                    <option value=index.to_string() prop:selected=move || value.get() == choice>{name}</option>
+                }).collect_view()}
+            </select>
+        </label>
+    }
+}
+
+/// Варианты срока; нынешний, даже необычный, в списке есть всегда. Ноль — «никогда», он в конце.
+pub fn terms(known: &[i32], now: i32, name: fn(i32) -> String) -> Vec<(i32, String)> {
+    let mut all = known.to_vec();
+    if !all.contains(&now) {
+        all.push(now);
+    }
+    all.sort_by_key(|term| if *term == 0 { i32::MAX } else { *term });
+    all.into_iter().map(|term| (term, name(term))).collect()
+}
+
+/// Срок словами: неделями, месяцами и годами, когда это ровный срок.
+pub fn days(days: i32) -> String {
+    let count = |n: i32, forms: [&str; 3]| format!("{n} {}", plural(n, forms));
+    match days {
+        0 => "Никогда".into(),
+        7 => "Неделя".into(),
+        30 | 31 => "Месяц".into(),
+        365 | 366 => "Год".into(),
+        548 => "18 месяцев".into(),
+        730 | 731 => "2 года".into(),
+        n if n % 30 == 0 => count(n / 30, ["месяц", "месяца", "месяцев"]),
+        n if n % 7 == 0 && n < 30 => count(n / 7, ["неделя", "недели", "недель"]),
+        n => count(n, ["день", "дня", "дней"]),
+    }
+}
+
+pub fn plural(n: i32, [one, few, many]: [&str; 3]) -> &str {
+    match (n % 100, n % 10) {
+        (11..=14, _) => many,
+        (_, 1) => one,
+        (_, 2..=4) => few,
+        _ => many,
     }
 }
 
@@ -339,6 +411,27 @@ pub fn Video(key: String) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terms_read_naturally() {
+        let names = [0, 1, 3, 7, 14, 30, 90, 180, 365, 400, 21].map(days);
+        let expected = [
+            "Никогда",
+            "1 день",
+            "3 дня",
+            "Неделя",
+            "2 недели",
+            "Месяц",
+            "3 месяца",
+            "6 месяцев",
+            "Год",
+            "400 дней",
+            "3 недели",
+        ];
+        assert_eq!(names, expected);
+        let list: Vec<i32> = terms(&[1, 7, 0], 3, days).into_iter().map(|(term, _)| term).collect();
+        assert_eq!(list, [1, 3, 7, 0]);
+    }
 
     #[test]
     fn initials_cope_with_odd_names() {

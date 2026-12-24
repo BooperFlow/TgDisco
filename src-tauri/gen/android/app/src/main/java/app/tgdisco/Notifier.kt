@@ -121,6 +121,14 @@ object Notifier {
         return backgroundAllowed()
     }
 
+    @JvmStatic
+    fun openSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        app.startActivity(intent)
+    }
+
     // -------------------------------------------------------------- вызывает приложение
 
     internal fun visible(visible: Boolean) = worker.execute { nativeVisible(visible) }

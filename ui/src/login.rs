@@ -23,6 +23,12 @@ pub fn Login() -> impl IntoView {
                     AuthState::Ready { .. } => ().into_any(),
                 }}
             </section>
+            <button class="link" on:click=move |_| app.dialog.set(Some(Dialog::Proxy))>
+                {move || match app.settings.with(|s| s.proxy.enabled) {
+                    true => "Прокси включён",
+                    false => "Подключиться через прокси",
+                }}
+            </button>
             <button class="link" on:click=move |_| app.dialog.set(Some(Dialog::Report))>
                 "Не получается войти? Сообщить о проблеме"
             </button>

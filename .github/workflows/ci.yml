@@ -48,6 +48,11 @@ jobs:
       - run: mkdir -p ui/dist && touch ui/dist/index.html
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - run: cargo build -p tgdisco
+      - name: Запустить на пустом столе
+        run: |
+          sudo apt-get install -y xvfb dbus-x11 > /dev/null
+          xvfb-run -a .github/check-start.sh target/debug/tgdisco
 
   ui:
     name: Интерфейс

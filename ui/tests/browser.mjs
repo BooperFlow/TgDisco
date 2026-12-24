@@ -1,5 +1,6 @@
 // Прогоняет интерфейс в Firefox с поддельным бэкендом: node ui/tests/browser.mjs [папка для снимков]
 // PART=2/3 выполнит только вторую треть сценариев: части можно запускать одновременно.
+// ONLY=темы выполнит только сценарии, в названии которых есть это слово.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -123,7 +124,7 @@ try {
 
   const { default: tests } = await import("./cases.mjs");
   const [part, parts] = (process.env.PART ?? "1/1").split("/").map(Number);
-  const own = Object.entries(tests).filter((_, index) => index % parts === part - 1);
+  const own = Object.entries(tests).filter(([name], index) => index % parts === part - 1 && name.includes(process.env.ONLY ?? ""));
   for (const [name, test] of own) {
     problems.length = 0;
     try {

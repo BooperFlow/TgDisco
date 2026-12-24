@@ -40,6 +40,7 @@ class MainActivity : TauriActivity() {
             override fun handleOnBackPressed() = goBack()
         })
         if (savedInstanceState == null) Notifier.open(intent)
+        Look.apply(this)
     }
 
     /** Страница не знает про вырез, жесты и клавиатуру — отступы даёт само окно. */

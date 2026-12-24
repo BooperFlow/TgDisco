@@ -7,8 +7,8 @@ use serde_json::Value;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{Manager, State};
 use tgd_shared::{
-    AppEvent, AudioDevices, AuthState, Message, Overview, PlatformInfo, PluginGrant, PluginInfo,
-    PluginManifest, Preset, ServerChannels, Settings, StreamQuality, UpdateState, User,
+    AppEvent, AudioDevices, AuthState, CacheUsage, Message, Overview, PlatformInfo, PluginGrant,
+    PluginInfo, PluginManifest, Preset, ServerChannels, Settings, StreamQuality, UpdateState, User,
     VideoSources, VoiceState,
 };
 use tgd_telegram::{ApiCredentials, QrStep, explain};
@@ -315,7 +315,10 @@ pub(crate) async fn save(core: &Core, key: &str, name: &str) -> anyhow::Result<S
     let telegram = core.telegram()?;
     #[cfg(not(target_os = "android"))]
     {
-        let folder = core.app()?.path().download_dir()?;
+        let folder = match core.store.settings().storage.downloads {
+            Some(folder) => folder.into(),
+            None => core.app()?.path().download_dir()?,
+        };
         Ok(telegram.save_media(key, name, folder).await?.display().to_string())
     }
     // В общие «Загрузки» Android пускает только через свой каталог файлов.
@@ -345,6 +348,96 @@ pub fn settings(core: Shared<'_>) -> Settings {
 #[tauri::command]
 pub async fn update_settings(core: Shared<'_>, settings: Settings) -> Answer<()> {
     core.apply_settings(settings).await.map_err(text)
+}
+
+/// Возвращает настройки к исходным. Папки, плагины и прокси — не настройки вида: их не трогает.
+#[tauri::command]
+pub async fn reset_settings(core: Shared<'_>) -> Answer<Settings> {
+    let old = core.store.settings();
+    let new = Settings {
+        folders: old.folders,
+        server_order: old.server_order,
+        plugins: old.plugins,
+        proxy: old.proxy,
+        ..Settings::default()
+    };
+    core.apply_settings(new).await.map_err(text)?;
+    Ok(core.store.settings())
+}
+
+#[tauri::command]
+pub async fn cache_usage(core: Shared<'_>) -> Answer<CacheUsage> {
+    Ok(core.cache_usage().await)
+}
+
+#[tauri::command]
+pub async fn clear_cache(core: Shared<'_>) -> Answer<()> {
+    core.clear_cache().await.map_err(text)
+}
+
+/// Спрашивает папку для сохранённых файлов; отказ ничего не меняет.
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub async fn pick_downloads(core: Shared<'_>) -> Answer<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let app = core.app().map_err(text)?.clone();
+    blocking(move || {
+        let dialog = app.dialog().file().set_title("Куда сохранять файлы");
+        let folder = dialog.blocking_pick_folder().map(|folder| folder.into_path()).transpose()?;
+        Ok(folder.map(|folder| folder.display().to_string()))
+    })
+    .await
+}
+
+/// Каналы уведомлений в настройках телефона: мелодия, вибрация, экран блокировки.
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn notification_settings() -> Answer<()> {
+    crate::notify::open_settings().await.map_err(text)
+}
+
+/// Продолжает тему страницы за её пределы. `color` — цвет страницы у краёв, `0xAARRGGBB`.
+#[tauri::command]
+pub async fn set_look(core: Shared<'_>, system: bool, light: bool, color: u32) -> Answer<()> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (core, system);
+        crate::look::set(light, color).await.map_err(text)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri::Theme as Look;
+        let _ = color;
+        // Тему «как в системе» задавать нельзя: иначе саму систему было бы уже не узнать.
+        let theme = match (system, light) {
+            (true, _) => None,
+            (false, true) => Some(Look::Light),
+            (false, false) => Some(Look::Dark),
+        };
+        core.app().map_err(text)?.set_theme(theme);
+        Ok(())
+    }
+}
+
+/// Сколько непрочитанных показать на значке.
+#[tauri::command]
+pub fn set_unread(core: Shared<'_>, count: u32) {
+    #[cfg(not(target_os = "android"))]
+    if let Ok(app) = core.app() {
+        crate::tray::set_unread(app, count);
+    }
+    // На Android числа на значке ставит система — по уведомлениям.
+    #[cfg(target_os = "android")]
+    let _ = (core, count);
+}
+
+/// Платный ли сейчас интернет.
+#[tauri::command]
+pub async fn metered() -> bool {
+    #[cfg(target_os = "android")]
+    return tgd_calls::platform::is_metered().await.unwrap_or(false);
+    #[cfg(not(target_os = "android"))]
+    false
 }
 
 #[tauri::command]

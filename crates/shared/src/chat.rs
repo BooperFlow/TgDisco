@@ -123,6 +123,9 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     /// Служебное сообщение («X вступил в группу»).
     pub service: bool,
+    /// Служебное сообщение о том, что другое сообщение закрепили.
+    #[serde(default)]
+    pub pins: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

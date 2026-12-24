@@ -40,6 +40,10 @@ extern "C" {
     ) -> js_sys::Function;
     #[wasm_bindgen(js_name = whenVisible)]
     fn js_when_visible(element: &web_sys::Element, then: &JsValue);
+    #[wasm_bindgen(js_name = onPlain)]
+    pub fn on_plain(event: &web_sys::MouseEvent) -> bool;
+    #[wasm_bindgen(js_name = clearSelection)]
+    pub fn clear_selection();
     /// Узкое окно: список и чат показываются по очереди.
     pub fn narrow() -> bool;
     pub fn focused() -> bool;
@@ -55,6 +59,12 @@ extern "C" {
     pub fn plugin_event(id: &str, event: &str);
     #[wasm_bindgen(js_name = showPlugin)]
     pub fn show_plugin(id: Option<String>);
+    #[wasm_bindgen(js_name = applyLook)]
+    pub fn apply_look(look: &str);
+    #[wasm_bindgen(js_name = systemLight)]
+    pub fn system_light() -> bool;
+    #[wasm_bindgen(js_name = onSystemLight)]
+    fn js_on_system_light(then: &Closure<dyn FnMut()>);
     #[wasm_bindgen(js_name = applyThemes)]
     pub fn apply_themes(css: &str);
 }
@@ -81,6 +91,13 @@ pub async fn call_bytes<T: DeserializeOwned>(
     headers: Value,
 ) -> Result<T, String> {
     parse(js_invoke_bytes(command, bytes, &headers.to_string()).await)
+}
+
+/// Зовёт, когда система переходит со светлой темы на тёмную или обратно.
+pub fn on_system_light(then: impl FnMut() + 'static) {
+    let closure = Closure::new(then);
+    js_on_system_light(&closure);
+    closure.forget();
 }
 
 /// Подписка живёт до закрытия окна.

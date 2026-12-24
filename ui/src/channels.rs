@@ -415,7 +415,7 @@ fn UserBar() -> impl IntoView {
                     <button
                         class="user-card"
                         title="Мой аккаунт"
-                        on:click=move |_| app.dialog.set(Some(Dialog::Settings(Tab::Account)))
+                        on:click=move |_| app.dialog.set(Some(Dialog::Settings(None)))
                     >
                         <span class="with-status online" class:speaking=move || app.speaking.with(|s| s.contains(&id))>
                             <UserAvatar user=user.clone() />
@@ -450,7 +450,7 @@ fn UserBar() -> impl IntoView {
             <IconButton
                 icon=Icon::Settings
                 label="Настройки"
-                on_press=move || app.dialog.set(Some(Dialog::Settings(Tab::Account)))
+                on_press=move || app.dialog.set(Some(Dialog::Settings(None)))
             />
             <Popover open=sound class="quick">
                 <Microphone />
@@ -461,7 +461,7 @@ fn UserBar() -> impl IntoView {
                 <PresetChips />
                 <button class="link" on:click=move |_| {
                     sound.set(false);
-                    app.dialog.set(Some(Dialog::Settings(Tab::Voice)));
+                    app.dialog.set(Some(Dialog::Settings(Some(Tab::Voice))));
                 }>"Проверить микрофон и настроить точнее"</button>
             </Popover>
         </div>

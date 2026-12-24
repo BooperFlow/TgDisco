@@ -9,7 +9,7 @@ license.workspace = true
 tgd-shared.workspace = true
 anyhow.workspace = true
 base64 = "0.22"
-grammers-client = "0.12"
+grammers-client = { version = "0.12", features = ["proxy"] }
 grammers-mtsender = "0.12"
 grammers-session = "0.12"
 grammers-tl-types = "0.12"
@@ -17,5 +17,5 @@ mime_guess = "2"
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 tracing.workspace = true

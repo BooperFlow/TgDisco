@@ -10,6 +10,7 @@ use crate::people::{GroupView, ProfileView};
 use crate::report::Report;
 use crate::settings::Settings;
 use crate::state::{Action, App, Dialog, Place, Tab, app};
+use crate::system::ProxyForm;
 use crate::widgets::{Icon, IconButton};
 
 #[component]
@@ -35,6 +36,7 @@ pub fn Dialogs() -> impl IntoView {
                     ("Выберите камеру", "", view! { <Cameras cameras /> }.into_any())
                 }
                 Dialog::Settings(tab) => ("Настройки", "wide", view! { <Settings tab /> }.into_any()),
+                Dialog::Proxy => ("Прокси", "", view! { <ProxyForm /> }.into_any()),
                 Dialog::ApprovePlugin(manifest) => {
                     ("Включить плагин?", "", view! { <ApprovePlugin manifest /> }.into_any())
                 }
@@ -316,7 +318,7 @@ fn ApprovePlugin(manifest: PluginManifest) -> impl IntoView {
 }
 
 fn plugins_tab() -> Dialog {
-    Dialog::Settings(crate::state::Tab::Plugins)
+    Dialog::Settings(Some(Tab::Plugins))
 }
 
 fn question(action: &Action) -> &'static str {
@@ -327,6 +329,10 @@ fn question(action: &Action) -> &'static str {
         Action::Block(_) => "Заблокировать?",
         Action::EndSession(Some(_)) => "Завершить сеанс?",
         Action::EndSession(None) => "Завершить остальные сеансы?",
+        Action::DisconnectSites => "Отключить все сайты?",
+        Action::RemovePhoto => "Убрать фото?",
+        Action::ResetNotifications => "Сбросить уведомления?",
+        Action::ResetSettings => "Вернуть настройки к исходным?",
         Action::LogOut => "Выйти из аккаунта?",
     }
 }
@@ -359,6 +365,24 @@ fn Confirm(action: Action) -> impl IntoView {
                 .into(),
             "Завершить",
         ),
+        Action::DisconnectSites => (
+            "На сайтах, куда вы входили через Telegram, придётся войти заново.".into(),
+            "Отключить",
+        ),
+        Action::RemovePhoto => (
+            "Нынешнее фото удалится из профиля. Если раньше стояло другое, покажется оно.".into(),
+            "Убрать",
+        ),
+        Action::ResetNotifications => (
+            "Все чаты, группы и каналы снова будут со звуком, исключения пропадут. Это подействует и в самом Telegram."
+                .into(),
+            "Сбросить",
+        ),
+        Action::ResetSettings => (
+            "Вид, звук, клавиши, уведомления этого устройства и остальное станут такими, как после установки. Аккаунт, папки, плагины и прокси останутся."
+                .into(),
+            "Вернуть",
+        ),
         Action::LogOut => {
             ("С этого устройства сотрутся сессия и загруженные файлы.".into(), "Выйти")
         }
@@ -383,7 +407,28 @@ fn Confirm(action: Action) -> impl IntoView {
         Action::EndSession(device) => {
             let args = json!({ "id": device.map(|d| d.id) });
             finish(app, busy, "end_session", args, move |_: Value| {
-                app.dialog.set(Some(Dialog::Settings(Tab::Devices)));
+                app.dialog.set(Some(Dialog::Settings(Some(Tab::Devices))));
+            });
+        }
+        Action::DisconnectSites => {
+            finish(app, busy, "disconnect_site", json!({ "id": null }), move |_: Value| {
+                app.dialog.set(Some(Dialog::Settings(Some(Tab::Privacy))));
+            });
+        }
+        Action::RemovePhoto => {
+            finish(app, busy, "remove_own_photo", json!({}), move |_: Value| {
+                app.dialog.set(Some(Dialog::Settings(Some(Tab::Account))));
+            });
+        }
+        Action::ResetNotifications => {
+            finish(app, busy, "reset_notifications", json!({}), move |_: Value| {
+                app.dialog.set(Some(Dialog::Settings(Some(Tab::Notifications))));
+            });
+        }
+        Action::ResetSettings => {
+            finish(app, busy, "reset_settings", json!({}), move |settings| {
+                app.settings.set(settings);
+                app.toast(false, "Настройки возвращены к исходным");
             });
         }
         Action::LogOut => finish(app, busy, "log_out", json!({}), |_: Value| {}),

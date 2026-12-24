@@ -2,7 +2,9 @@
 
 use anyhow::{Context, Result, bail};
 use grammers_tl_types as tl;
-use tgd_shared::{Audience, Device, OwnProfile, PrivacyRule, PrivacyTopic, Profile, Seen, User};
+use tgd_shared::{
+    Audience, Birthday, Device, Devices, OwnProfile, PrivacyRule, PrivacyTopic, Profile, Seen, User,
+};
 
 use crate::Telegram;
 
@@ -81,6 +83,11 @@ impl Telegram {
             about: full.about.unwrap_or_default(),
             username: user.username.unwrap_or_default(),
             phone: user.phone.map(|phone| format!("+{phone}")).unwrap_or_default(),
+            birthday: full.birthday.map(|tl::enums::Birthday::Birthday(b)| Birthday {
+                day: b.day,
+                month: b.month,
+                year: b.year,
+            }),
         })
     }
 
@@ -106,10 +113,13 @@ impl Telegram {
             let user = self.client.invoke(&request).await?;
             self.remember(&[user], &[]).await;
         }
+        if new.birthday != old.birthday {
+            self.set_birthday(new.birthday).await?;
+        }
         Ok(self.directory.get(self.directory.me()))
     }
 
-    pub async fn devices(&self) -> Result<Vec<Device>> {
+    pub async fn devices(&self) -> Result<Devices> {
         let request = tl::functions::account::GetAuthorizations {};
         let tl::enums::account::Authorizations::Authorizations(answer) =
             self.client.invoke(&request).await?;
@@ -132,7 +142,7 @@ impl Telegram {
             })
             .collect();
         devices.sort_by_key(|device| (!device.current, -device.active));
-        Ok(devices)
+        Ok(Devices { list: devices, ttl_days: answer.authorization_ttl_days })
     }
 
     /// Завершает сеанс на другом устройстве; `None` — на всех, кроме этого.
@@ -162,7 +172,10 @@ impl Telegram {
         Ok(rules)
     }
 
-    async fn raw_privacy(&self, topic: PrivacyTopic) -> Result<Vec<tl::enums::PrivacyRule>> {
+    pub(crate) async fn raw_privacy(
+        &self,
+        topic: PrivacyTopic,
+    ) -> Result<Vec<tl::enums::PrivacyRule>> {
         let request = tl::functions::account::GetPrivacy { key: privacy_key(topic) };
         let tl::enums::account::PrivacyRules::Rules(answer) = self.client.invoke(&request).await?;
         self.remember(&answer.users, &answer.chats).await;
@@ -171,47 +184,83 @@ impl Telegram {
 
     /// Меняет общее правило, а исключения, заданные в Telegram, оставляет.
     pub async fn set_privacy(&self, topic: PrivacyTopic, audience: Audience) -> Result<()> {
-        use tl::enums::{InputPrivacyRule as I, PrivacyRule as P};
         let mut rules = Vec::new();
         for rule in self.raw_privacy(topic).await? {
-            rules.push(match rule {
-                P::PrivacyValueAllowUsers(list) => {
-                    let users = self.input_users(&list.users).await?;
-                    tl::types::InputPrivacyValueAllowUsers { users }.into()
-                }
-                P::PrivacyValueDisallowUsers(list) => {
-                    let users = self.input_users(&list.users).await?;
-                    tl::types::InputPrivacyValueDisallowUsers { users }.into()
-                }
-                P::PrivacyValueAllowChatParticipants(list) => {
-                    tl::types::InputPrivacyValueAllowChatParticipants { chats: list.chats }.into()
-                }
-                P::PrivacyValueDisallowChatParticipants(list) => {
-                    tl::types::InputPrivacyValueDisallowChatParticipants { chats: list.chats }
-                        .into()
-                }
-                P::PrivacyValueAllowCloseFriends => I::InputPrivacyValueAllowCloseFriends,
-                P::PrivacyValueAllowPremium => I::InputPrivacyValueAllowPremium,
-                P::PrivacyValueAllowBots => I::InputPrivacyValueAllowBots,
-                P::PrivacyValueDisallowBots => I::InputPrivacyValueDisallowBots,
-                P::PrivacyValueAllowContacts
-                | P::PrivacyValueAllowAll
-                | P::PrivacyValueDisallowContacts
-                | P::PrivacyValueDisallowAll => continue,
-            });
+            rules.extend(self.kept_rule(rule).await?);
         }
-        match audience {
-            Audience::Everyone => rules.push(I::InputPrivacyValueAllowAll),
-            Audience::Contacts => {
-                rules.push(I::InputPrivacyValueAllowContacts);
-                rules.push(I::InputPrivacyValueDisallowAll);
+        rules.extend(common_rules(audience));
+        self.save_privacy(topic, rules).await
+    }
+
+    /// Меняет людей-исключения, а общее правило и группы-исключения оставляет.
+    pub async fn set_privacy_people(
+        &self,
+        topic: PrivacyTopic,
+        allow: &[i64],
+        deny: &[i64],
+    ) -> Result<()> {
+        use tl::enums::PrivacyRule as P;
+        let old = self.raw_privacy(topic).await?;
+        let mut rules = Vec::new();
+        if !allow.is_empty() {
+            let users = self.input_users(allow).await?;
+            rules.push(tl::types::InputPrivacyValueAllowUsers { users }.into());
+        }
+        if !deny.is_empty() {
+            let users = self.input_users(deny).await?;
+            rules.push(tl::types::InputPrivacyValueDisallowUsers { users }.into());
+        }
+        let audience = audience(&old);
+        for rule in old {
+            if !matches!(rule, P::PrivacyValueAllowUsers(_) | P::PrivacyValueDisallowUsers(_)) {
+                rules.extend(self.kept_rule(rule).await?);
             }
-            Audience::Nobody => rules.push(I::InputPrivacyValueDisallowAll),
         }
+        rules.extend(common_rules(audience));
+        self.save_privacy(topic, rules).await
+    }
+
+    async fn save_privacy(
+        &self,
+        topic: PrivacyTopic,
+        rules: Vec<tl::enums::InputPrivacyRule>,
+    ) -> Result<()> {
         self.client
             .invoke(&tl::functions::account::SetPrivacy { key: privacy_key(topic), rules })
             .await?;
         Ok(())
+    }
+
+    /// Правило-исключение в том виде, в каком его принимает Telegram; для общих — `None`.
+    async fn kept_rule(
+        &self,
+        rule: tl::enums::PrivacyRule,
+    ) -> Result<Option<tl::enums::InputPrivacyRule>> {
+        use tl::enums::{InputPrivacyRule as I, PrivacyRule as P};
+        Ok(Some(match rule {
+            P::PrivacyValueAllowUsers(list) => {
+                let users = self.input_users(&list.users).await?;
+                tl::types::InputPrivacyValueAllowUsers { users }.into()
+            }
+            P::PrivacyValueDisallowUsers(list) => {
+                let users = self.input_users(&list.users).await?;
+                tl::types::InputPrivacyValueDisallowUsers { users }.into()
+            }
+            P::PrivacyValueAllowChatParticipants(list) => {
+                tl::types::InputPrivacyValueAllowChatParticipants { chats: list.chats }.into()
+            }
+            P::PrivacyValueDisallowChatParticipants(list) => {
+                tl::types::InputPrivacyValueDisallowChatParticipants { chats: list.chats }.into()
+            }
+            P::PrivacyValueAllowCloseFriends => I::InputPrivacyValueAllowCloseFriends,
+            P::PrivacyValueAllowPremium => I::InputPrivacyValueAllowPremium,
+            P::PrivacyValueAllowBots => I::InputPrivacyValueAllowBots,
+            P::PrivacyValueDisallowBots => I::InputPrivacyValueDisallowBots,
+            P::PrivacyValueAllowContacts
+            | P::PrivacyValueAllowAll
+            | P::PrivacyValueDisallowContacts
+            | P::PrivacyValueDisallowAll => return Ok(None),
+        }))
     }
 
     async fn input_users(&self, ids: &[i64]) -> Result<Vec<tl::enums::InputUser>> {
@@ -220,6 +269,17 @@ impl Telegram {
             users.push(self.input_user(*id).await?);
         }
         Ok(users)
+    }
+}
+
+fn common_rules(audience: Audience) -> Vec<tl::enums::InputPrivacyRule> {
+    use tl::enums::InputPrivacyRule as I;
+    match audience {
+        Audience::Everyone => vec![I::InputPrivacyValueAllowAll],
+        Audience::Contacts => {
+            vec![I::InputPrivacyValueAllowContacts, I::InputPrivacyValueDisallowAll]
+        }
+        Audience::Nobody => vec![I::InputPrivacyValueDisallowAll],
     }
 }
 
@@ -232,7 +292,11 @@ fn privacy_key(topic: PrivacyTopic) -> tl::enums::InputPrivacyKey {
         PrivacyTopic::About => K::About,
         PrivacyTopic::Forwards => K::Forwards,
         PrivacyTopic::Calls => K::PhoneCall,
+        PrivacyTopic::DirectCalls => K::PhoneP2P,
         PrivacyTopic::Groups => K::ChatInvite,
+        PrivacyTopic::Voice => K::VoiceMessages,
+        PrivacyTopic::Birthday => K::Birthday,
+        PrivacyTopic::FindByPhone => K::AddedByPhone,
     }
 }
 

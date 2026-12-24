@@ -21,6 +21,8 @@ use crate::core::Core;
 #[cfg_attr(target_os = "android", path = "android.rs")]
 mod platform;
 
+#[cfg(target_os = "android")]
+pub use platform::open_settings;
 pub use platform::{allow_background, background_allowed};
 
 /// Чат и, если это группа с темами, тема.
@@ -115,7 +117,9 @@ impl Notifier {
     /// Смотрит, что приходит из Telegram.
     pub fn observe(&self, event: &AppEvent) {
         match event {
-            AppEvent::NewMessage(message) if !message.outgoing && !message.service => {
+            AppEvent::NewMessage(message)
+                if !message.outgoing && (!message.service || message.pins) =>
+            {
                 self.push(Job::Message(Box::new(message.clone())));
             }
             AppEvent::MessagesDeleted { chat_id, ids } => {
@@ -221,12 +225,10 @@ async fn announce(core: &Arc<Core>, cards: &mut HashMap<Place, Card>, message: M
     let settings = core.store.settings().notifications;
     let place = place((message.chat_id, message.topic_id));
     let Ok(telegram) = core.telegram() else { return };
-    if !settings.enabled
-        || core.notifier.is_seen(place)
-        || !telegram.wants_attention(&message).await
-    {
+    if !settings.enabled || core.notifier.is_seen(place) || (message.pins && !settings.pinned) {
         return;
     }
+    let Some(attention) = telegram.attention(&message).await else { return };
     let avatar = |id| {
         let telegram = telegram.clone();
         async move { tokio::time::timeout(AVATAR_WAIT, telegram.avatar_file(id)).await.ok().flatten() }
@@ -241,23 +243,32 @@ async fn announce(core: &Arc<Core>, cards: &mut HashMap<Place, Card>, message: M
         avatar: None,
         quiet: false,
     });
-    card.title = telegram.chat_title(place.0, place.1);
-    if card.avatar.is_none() {
+    card.title = match settings.names {
+        true => telegram.chat_title(place.0, place.1),
+        false => "TgDisco".into(),
+    };
+    if !settings.names {
+        card.avatar = None;
+    } else if card.avatar.is_none() {
         card.avatar = avatar(place.0).await;
     }
-    card.quiet = message.silent || !settings.sound;
+    card.quiet = !attention.sound || !settings.sound;
     card.lines.retain(|line| line.id != message.id);
     card.lines.push(Line {
         id: message.id,
-        author: message.author.name.clone(),
-        text: match settings.preview {
+        author: match settings.names {
+            true => message.author.name.clone(),
+            false => "Сообщение".into(),
+        },
+        // Без имени и текст показывать незачем: по нему легко узнать автора.
+        text: match settings.preview && settings.names && attention.preview {
             true => tgd_telegram::preview(&message),
             false => "Новое сообщение".into(),
         },
         date: message.date,
         avatar: match group {
-            true => avatar(message.author.id).await,
-            false => card.avatar.clone(),
+            true if settings.names => avatar(message.author.id).await,
+            _ => card.avatar.clone(),
         },
     });
     let extra = card.lines.len().saturating_sub(LINES);

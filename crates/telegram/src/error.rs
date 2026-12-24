@@ -37,14 +37,22 @@ fn rpc_text(name: &str, value: Option<u32>) -> String {
         "USERNAME_INVALID" => {
             "Такое имя пользователя не подходит: нужны латиница и цифры, от 5 знаков."
         }
+        "PREMIUM_ACCOUNT_REQUIRED" | "PRIVACY_PREMIUM_REQUIRED" => {
+            "Telegram разрешает это только с Premium."
+        }
+        "AUTOARCHIVE_NOT_AVAILABLE" => "Для вашего аккаунта Telegram это пока не включил.",
+        "FRESH_RESET_AUTHORISATION_FORBIDDEN" | "FRESH_CHANGE_PHONE_FORBIDDEN" => {
+            "Вы вошли недавно. Управлять другими сеансами отсюда можно будет через сутки."
+        }
+        "PHOTO_CROP_SIZE_SMALL" | "PHOTO_INVALID_DIMENSIONS" | "IMAGE_PROCESS_FAILED" => {
+            "Эта картинка не подходит: нужна не меньше 160 точек по каждой стороне."
+        }
+        "BIRTHDAY_INVALID" => "Такой даты рождения не бывает.",
         "USERNAME_OCCUPIED" => "Это имя пользователя уже занято.",
         "USERNAME_NOT_MODIFIED" | "CHAT_NOT_MODIFIED" | "CHAT_ABOUT_NOT_MODIFIED" => {
             "Ничего не изменилось."
         }
         "ABOUT_TOO_LONG" => "Слишком длинный текст о себе.",
-        "FRESH_RESET_AUTHORISATION_FORBIDDEN" => {
-            "Вы вошли недавно. Завершать другие сеансы Telegram разрешит через сутки."
-        }
         "USER_ADMIN_INVALID" => "У этого человека прав не меньше, чем у вас.",
         "USER_CREATOR" => "Владелец не может выйти, пока не передаст группу.",
         "VOICE_MESSAGES_FORBIDDEN" | "CHAT_SEND_VOICES_FORBIDDEN" => {

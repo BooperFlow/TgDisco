@@ -63,6 +63,10 @@ pub async fn background_allowed() -> Result<bool> {
 }
 
 /// Открывает системный вопрос и ждёт ответа.
+pub async fn open_settings() -> Result<()> {
+    JAVA.call(|env, class| env.call_static_method(class, "openSettings", "()V", &[])?.v()).await
+}
+
 pub async fn allow_background() -> Result<bool> {
     JAVA.call(|env, class| env.call_static_method(class, "allowBackground", "()Z", &[])?.z()).await
 }

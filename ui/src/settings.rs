@@ -3,50 +3,86 @@ use leptos::task::spawn_local;
 use serde_json::json;
 use tgd_shared::{Corner, CustomPreset, Hotkeys, PluginInfo, PluginManifest, VoiceProcessing};
 
-use crate::account::{AboutTab, AccountTab, ChatsTab, DevicesTab, NotificationsTab, PrivacyTab};
+use crate::account::{AboutTab, AccountTab};
 use crate::api;
 use crate::channels::{Microphone, NoiseChoice, PresetChips, Speakers};
 use crate::dialogs::QualityChoice;
 use crate::keys::combination;
+use crate::look::ChatsTab;
+use crate::notifications::NotificationsTab;
+use crate::privacy::{DevicesTab, PrivacyTab};
 use crate::state::{Dialog, Tab, app};
-use crate::widgets::{Glyph, Icon, Slider, Toggle, decibels, percent};
+use crate::system::{StorageTab, SystemTab};
+use crate::widgets::{Glyph, Icon, IconButton, Slider, Toggle, decibels, percent};
 
 #[component]
-pub fn Settings(tab: Tab) -> impl IntoView {
-    let tab = RwSignal::new(tab);
+pub fn Settings(tab: Option<Tab>) -> impl IntoView {
+    let app = app();
+    // В узком окне сначала показываем список разделов, а раздел открывается поверх него.
+    let page = RwSignal::new(tab.is_some());
+    let tab = RwSignal::new(tab.unwrap_or(Tab::Account));
+    // «Назад» на телефоне возвращает к списку. Меню внутри раздела закрывается раньше него.
+    Effect::new(move |_| {
+        if page.get() && app.menu.get().is_none() && api::narrow() {
+            app.menu.set(Some(page));
+        }
+    });
+    on_cleanup(move || {
+        if app.menu.try_get_untracked().flatten() == Some(page) {
+            app.menu.try_set(None);
+        }
+    });
     let tabs = [
         (Tab::Account, Icon::User, "Мой аккаунт"),
         (Tab::Notifications, Icon::Bell, "Уведомления"),
         (Tab::Privacy, Icon::Lock, "Конфиденциальность"),
-        (Tab::Devices, Icon::Phone, "Устройства"),
         (Tab::Chats, Icon::Chat, "Настройки чатов"),
+        (Tab::Storage, Icon::Disk, "Данные и память"),
+        (Tab::Devices, Icon::Phone, "Устройства"),
         (Tab::Voice, Icon::Mic, "Звук и голос"),
         (Tab::Stream, Icon::Screen, "Стрим"),
         (Tab::Hotkeys, Icon::Keyboard, "Клавиши"),
         (Tab::Overlay, Icon::Expand, "Оверлей"),
+        (Tab::System, Icon::Power, "Система"),
         (Tab::Plugins, Icon::Puzzle, "Плагины"),
         (Tab::About, Icon::Info, "О программе"),
     ];
-    let mobile = app().platform.with_untracked(|p| p.mobile);
+    let mobile = app.platform.with_untracked(|p| p.mobile);
+    let name = move || {
+        let now = tab.get();
+        tabs.iter().find(|(tab, ..)| *tab == now).map(|(.., name)| *name)
+    };
     view! {
-        <div class="settings">
+        <div class="settings" class:page=move || page.get()>
             <nav role="tablist">
-                {tabs.into_iter().filter(|(t, ..)| !(mobile && *t == Tab::Hotkeys)).map(|(this, icon, name)| view! {
+                {tabs.into_iter().filter(|(t, ..)| !(mobile && matches!(t, Tab::Hotkeys | Tab::System))).map(|(this, icon, name)| view! {
                     <button
                         role="tab"
                         class:selected=move || tab.get() == this
                         aria-selected=move || (tab.get() == this).to_string()
-                        on:click=move |_| tab.set(this)
+                        on:click=move |_| {
+                            tab.set(this);
+                            page.set(true);
+                        }
                     ><Glyph icon /> {name}</button>
                 }).collect_view()}
             </nav>
             <div class="settings-page">
+                <div class="settings-back">
+                    <IconButton icon=Icon::Back label="К разделам" on_press=move || {
+                        page.set(false);
+                        app.menu.set(None);
+                    } />
+                    <h2>{name}</h2>
+                </div>
                 {move || match tab.get() {
                     Tab::Account => view! { <AccountTab /> }.into_any(),
                     Tab::Notifications => view! { <NotificationsTab /> }.into_any(),
                     Tab::Privacy => view! { <PrivacyTab /> }.into_any(),
                     Tab::Devices => view! { <DevicesTab /> }.into_any(),
                     Tab::Chats => view! { <ChatsTab /> }.into_any(),
+                    Tab::Storage => view! { <StorageTab /> }.into_any(),
+                    Tab::System => view! { <SystemTab /> }.into_any(),
                     Tab::Voice => view! { <VoiceTab /> }.into_any(),
                     Tab::Stream => view! { <StreamTab /> }.into_any(),
                     Tab::Hotkeys => view! { <HotkeysTab /> }.into_any(),
@@ -228,6 +264,7 @@ fn HotkeysTab() -> impl IntoView {
         <HotkeyRow label="Микрофон" read=|h| &h.mute write=|h, v| h.mute = v />
         <HotkeyRow label="Весь звук" read=|h| &h.deafen write=|h, v| h.deafen = v />
         <HotkeyRow label="Говорить по нажатию" read=|h| &h.push_to_talk write=|h, v| h.push_to_talk = v />
+        <HotkeyRow label="Выйти из канала" read=|h| &h.leave write=|h, v| h.leave = v />
         <HotkeyRow label="Оверлей" read=|h| &h.overlay write=|h, v| h.overlay = v />
     }
 }

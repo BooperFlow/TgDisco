@@ -5,17 +5,21 @@ mod chat;
 mod dialogs;
 mod keys;
 mod login;
+mod look;
 mod media;
 mod menus;
+mod notifications;
 mod overlay;
 mod people;
 mod player;
+mod privacy;
 mod rail;
 mod report;
 mod settings;
 mod stage;
 mod state;
 mod stickers;
+mod system;
 mod widgets;
 
 use leptos::prelude::*;
@@ -33,6 +37,7 @@ fn Root() -> impl IntoView {
     let app = App::new();
     provide_context(app);
     app.start();
+    look::follow(app);
     if api::window_label() == "overlay" {
         return overlay::Overlay().into_any();
     }

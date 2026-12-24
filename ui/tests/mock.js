@@ -69,6 +69,15 @@
       notifications: { enabled: true, preview: true, sound: true, background: true },
     },
     update: { state: "none" },
+    cache: { media: 734003200, avatars: 9437184, stickers: 52428800 },
+    account: {
+      contact_joined: true,
+      scopes: [
+        { scope: "people", enabled: true, preview: true, sound: true, exceptions: [] },
+        { scope: "groups", enabled: true, preview: true, sound: false, exceptions: [{ chat_id: -1004, name: "Музыканты", muted: true }] },
+        { scope: "channels", enabled: false, preview: true, sound: true, exceptions: [] },
+      ],
+    },
     voice: { status: "idle", server_id: null, topic_id: null, room_id: null, channel_name: "", muted: false, deafened: false, muted_by_admin: false, camera: false, screen: false, participants: [] },
     plugins: [
       { manifest: manifest("dice", "Кубики", { main: "main.js", description: "Команда /roll бросает кубики" }), enabled: true, needs_approval: false, style: null },
@@ -104,7 +113,7 @@
 
   const calls = [];
   const commands = {
-    platform: () => ({ os: params.has("phone") ? "android" : "linux", mobile: params.has("phone"), version: "0.1.0", global_hotkeys: false, overlay_on_top: false, has_builtin_api: false, crashed: params.has("crashed") }),
+    platform: () => ({ os: params.has("phone") ? "android" : "linux", mobile: params.has("phone"), version: "0.1.0", global_hotkeys: false, overlay_on_top: false, tray: !params.has("notray"), has_builtin_api: false, crashed: params.has("crashed") }),
     settings: () => state.settings,
     update_settings: ({ settings }) => void (state.settings = settings),
     auth_state: () => (auth === "api" ? { step: "need_api" } : auth === "phone" ? { step: "need_phone" } : { step: "ready", me }),
@@ -168,7 +177,11 @@
     plugin_call: () => null,
     viewing: () => null,
     requested_chat: () => null,
-    mute_chat: ({ chatId, topicId, seconds }) => emit("mute_changed", { chat_id: chatId, topic_id: topicId, muted: seconds !== 0 }),
+    mute_chat: ({ chatId, topicId, seconds }) => {
+      const scope = state.account.scopes.find((s) => s.scope === (chatId > 0 ? "people" : "groups"));
+      scope.exceptions = [...scope.exceptions.filter((e) => e.chat_id !== chatId), { chat_id: chatId, name: people.find((p) => p.id === chatId)?.name ?? "Группа", muted: seconds !== 0 }];
+      emit("mute_changed", { chat_id: chatId, topic_id: topicId, muted: seconds !== 0 });
+    },
     profile: ({ userId }) => ({
       user: people.find((p) => p.id === userId) ?? people[1], about: "Играю по вечерам, пишу на Rust", phone: userId === 2 ? "+7 900 000-00-00" : null,
       seen: userId === 4 ? { k: "at", v: now - 90000 } : { k: "online" }, common_groups: 3, contact: userId === 2, blocked: false, muted: false,
@@ -180,11 +193,26 @@
     }),
     group_members: () => people.map((user, i) => ({ user, role: ["owner", "admin", "member", "member", "member"][i], title: null })),
     own_profile: () => ({ first_name: "Аня", last_name: "Морозова", about: "", username: "anya", phone: "+7 900 111-22-33" }),
-    account_devices: () => [
+    account_devices: () => ({ ttl_days: 180, list: [
       { id: "1", app: "TgDisco 0.1.2", device: "Debian 13", place: "Германия", active: now, current: true },
       { id: "9007199254740993", app: "Telegram Desktop 6.3", device: "Windows 11", place: "Германия", active: now - 90000, current: false },
-    ],
-    privacy: () => ["phone", "last_seen"].map((topic) => ({ topic, audience: "contacts", exceptions: 1 })),
+    ] }),
+    privacy: () => [["phone", "nobody"], ["last_seen", "contacts"], ["direct_calls", "everyone"], ["find_by_phone", "contacts"]].map(([topic, audience]) => ({ topic, audience, exceptions: topic === "last_seen" ? 1 : 0 })),
+    privacy_people: ({ topic }) => ({ allow: topic === "last_seen" ? [people[2]] : [], deny: [] }),
+    set_privacy_people: () => null,
+    security: () => ({
+      password: true, hint: "кот", recovery: false, history_ttl: 0, account_ttl: 548, sensitive: false, sensitive_can_change: true, archive_strangers: false, keep_archived: true,
+      sites: [{ id: "9007199254740995", domain: "example.org", browser: "Firefox, Linux", place: "Германия", active: now - 200000 }],
+    }),
+    account_notifications: () => state.account,
+    set_notify_scope: ({ rules }) => void Object.assign(state.account.scopes.find((s) => s.scope === rules.scope), { ...rules, exceptions: state.account.scopes.find((s) => s.scope === rules.scope).exceptions }),
+    forget_notify_exception: ({ chatId }) => state.account.scopes.forEach((s) => (s.exceptions = s.exceptions.filter((e) => e.chat_id !== chatId))),
+    reset_notifications: () => state.account.scopes.forEach((s) => Object.assign(s, { enabled: true, preview: true, sound: true, exceptions: [] })),
+    cache_usage: () => state.cache,
+    clear_cache: () => void (state.cache = { media: 0, avatars: 0, stickers: 0 }),
+    pick_downloads: () => "/media/диск/Видео",
+    reset_settings: () => (state.settings = { ...state.settings, appearance: undefined, storage: undefined, system: undefined }),
+    metered: () => params.has("metered"),
     blocked_people: () => [people[3]],
     background_allowed: () => true,
     sticker_sets: () => [{ id: "recent", title: "Недавние", count: 0 }, { id: "favorite", title: "Избранные", count: 0 }, { id: "77", title: "Коты", count: 24 }],

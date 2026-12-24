@@ -96,6 +96,8 @@ export async function transferredFile(transfer) {
 
 export const narrow = () => matchMedia("(max-width: 720px)").matches;
 export const focused = () => document.hasFocus();
+export const onPlain = (event) => !event.target.closest("button, a, audio, video, input, .menu-anchor, .spoiler");
+export const clearSelection = () => getSelection()?.removeAllRanges();
 
 export function whenVisible(element, then) {
   const watcher = new IntersectionObserver(
@@ -108,6 +110,54 @@ export function whenVisible(element, then) {
     { rootMargin: "200px" },
   );
   watcher.observe(element);
+}
+
+// ------------------------------------------------------------------ вид
+
+const calm = () => "calm" in document.documentElement.dataset || matchMedia("(prefers-reduced-motion: reduce)").matches;
+const lightSystem = matchMedia("(prefers-color-scheme: light)");
+
+export const systemLight = () => lightSystem.matches;
+export const onSystemLight = (then) => lightSystem.addEventListener("change", () => then());
+
+/** `look` — JSON `{theme, colors, wallpaper, calm, system}`. */
+export function applyLook(look) {
+  const { theme, colors, wallpaper, calm, system } = JSON.parse(look);
+  const { dataset } = document.documentElement;
+  Object.assign(dataset, { theme, wallpaper });
+  if (calm) dataset.calm = "";
+  else delete dataset.calm;
+  let style = document.getElementById("look");
+  if (!style) {
+    style = document.createElement("style");
+    style.id = "look";
+    // Темы из плагинов стоят позже и поэтому важнее.
+    const themes = document.getElementById("themes");
+    if (themes) themes.before(style);
+    else document.head.append(style);
+  }
+  style.textContent = colors;
+  followSystem = system;
+  document.dispatchEvent(new Event("tgd-look"));
+  tellSystem();
+}
+
+let followSystem = false;
+let told = "";
+
+/** Рамка окна и полосы телефона продолжают цвет страницы, какой бы темой он ни был задан. */
+function tellSystem() {
+  if (windowLabel() !== "main") return;
+  const [red, green, blue] = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g).map(Number);
+  const args = {
+    system: followSystem,
+    light: red * 0.3 + green * 0.59 + blue * 0.11 > 128,
+    color: ((255 << 24) | (red << 16) | (green << 8) | blue) >>> 0,
+  };
+  const text = JSON.stringify(args);
+  if (text === told) return;
+  told = text;
+  tauri().core.invoke("set_look", args).catch(console.warn);
 }
 
 // ------------------------------------------------------------------ стикеры
@@ -187,8 +237,7 @@ export function showSticker(host, key, mime, onFail) {
   let shown = null;
   let visible = false;
   let gone = false;
-  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const update = () => (visible && !calm && !document.hidden ? shown?.play() : shown?.pause());
+  const update = () => (visible && !calm() && !document.hidden ? shown?.play() : shown?.pause());
   const watcher = new IntersectionObserver((entries) => {
     visible = entries.at(-1).isIntersecting;
     update();
@@ -206,9 +255,11 @@ export function showSticker(host, key, mime, onFail) {
     },
   );
   document.addEventListener("visibilitychange", update);
+  document.addEventListener("tgd-look", update);
   return () => {
     gone = true;
     watcher.disconnect();
+    document.removeEventListener("tgd-look", update);
     document.removeEventListener("visibilitychange", update);
     shown?.remove();
   };
@@ -436,4 +487,5 @@ export function applyThemes(css) {
     document.head.append(element);
   }
   element.textContent = css;
+  tellSystem();
 }

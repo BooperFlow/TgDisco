@@ -1,5 +1,6 @@
 //! Типы, которыми обмениваются бэкенд (Tauri) и интерфейс (Leptos/WASM).
 
+pub mod app;
 pub mod audio;
 pub mod chat;
 pub mod notify;
@@ -11,6 +12,7 @@ pub mod stickers;
 pub mod update;
 pub mod voice;
 
+pub use app::*;
 pub use audio::*;
 pub use chat::*;
 pub use notify::*;
@@ -109,6 +111,9 @@ pub struct Settings {
     /// Порядок серверов, если его меняли; пустой — как в Telegram, по свежести.
     pub server_order: Vec<i64>,
     pub appearance: Appearance,
+    pub storage: StorageSettings,
+    pub proxy: ProxySettings,
+    pub system: SystemSettings,
     /// Включённые плагины и то, что им разрешил пользователь.
     pub plugins: BTreeMap<String, PluginGrant>,
     /// Скачивать новые версии самому; ставятся они всё равно по кнопке.
@@ -127,27 +132,12 @@ impl Default for Settings {
             folders: Vec::new(),
             server_order: Vec::new(),
             appearance: Appearance::default(),
+            storage: StorageSettings::default(),
+            proxy: ProxySettings::default(),
+            system: SystemSettings::default(),
             plugins: BTreeMap::new(),
             auto_update: true,
         }
-    }
-}
-
-/// Как выглядит переписка.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Appearance {
-    /// Размер текста, 1.0 = обычный.
-    pub text_scale: f32,
-    /// Каждое сообщение в своём пузыре; иначе — сплошной лентой.
-    pub bubbles: bool,
-    /// Enter отправляет, Shift+Enter переносит строку; иначе наоборот — Ctrl+Enter отправляет.
-    pub enter_sends: bool,
-}
-
-impl Default for Appearance {
-    fn default() -> Self {
-        Self { text_scale: 1.0, bubbles: true, enter_sends: true }
     }
 }
 
@@ -170,6 +160,7 @@ pub struct Hotkeys {
     pub deafen: String,
     pub push_to_talk: String,
     pub overlay: String,
+    pub leave: String,
 }
 
 impl Default for Hotkeys {
@@ -179,6 +170,7 @@ impl Default for Hotkeys {
             deafen: "Ctrl+Shift+D".into(),
             push_to_talk: String::new(),
             overlay: "Ctrl+Shift+O".into(),
+            leave: String::new(),
         }
     }
 }
@@ -192,6 +184,9 @@ pub struct PlatformInfo {
     pub global_hotkeys: bool,
     /// Можно ли закрепить оверлей поверх всех окон; на чистом Wayland — нет.
     pub overlay_on_top: bool,
+    /// Есть ли куда прятать окно: в Linux значок у часов показывает не каждый рабочий стол.
+    #[serde(default)]
+    pub tray: bool,
     /// Вшиты ли в сборку api_id/api_hash.
     pub has_builtin_api: bool,
     /// Прошлый запуск закончился сбоем — стоит предложить отчёт.

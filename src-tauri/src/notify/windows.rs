@@ -5,7 +5,6 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use anyhow::Result;
 use parking_lot::Mutex;
-use tauri::Manager;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -102,10 +101,7 @@ pub async fn hide(place: Place) -> Result<()> {
 
 fn focus(core: &Core) {
     let Ok(app) = core.app() else { return };
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    crate::tray::reveal(app);
 }
 
 /// На компьютере приложение, пока запущено, и так остаётся на связи.

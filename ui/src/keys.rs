@@ -58,6 +58,8 @@ pub fn listen(app: App) {
             app.act("set_deafened", json!({ "deafened": !voice.deafened }));
         } else if same(&settings.hotkeys.overlay, &pressed) {
             app.change(|s| s.overlay.enabled = !s.overlay.enabled);
+        } else if same(&settings.hotkeys.leave, &pressed) {
+            app.act("leave_voice", json!({}));
         } else if same(&settings.hotkeys.push_to_talk, &pressed) {
             app.act("talk", json!({ "pressed": true }));
         } else {

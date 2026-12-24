@@ -5,6 +5,8 @@ mod core;
 mod hotkeys;
 #[cfg(target_os = "android")]
 mod java;
+#[cfg(target_os = "android")]
+mod look;
 mod notify;
 mod overlay;
 mod people;
@@ -12,7 +14,10 @@ mod people;
 mod player;
 mod plugins;
 mod report;
+mod storage;
 mod store;
+#[cfg(not(target_os = "android"))]
+mod tray;
 mod update;
 mod video;
 mod voice;
@@ -30,12 +35,9 @@ use crate::core::Core;
 fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     // Второй экземпляр испортил бы файл сессии, поэтому просто показываем первый.
     let builder = builder
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-        }))
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| tray::reveal(app)))
+        .plugin(tauri_plugin_autostart::Builder::new().args([tray::AUTOSTART]).build())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build());
     if hotkeys::available() {
         builder.plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -76,6 +78,7 @@ fn boot(data: PathBuf, cache: PathBuf) -> anyhow::Result<Arc<Core>> {
         player::start(&core);
     }
     update::watch(&core);
+    storage::watch(&core);
     let connecting = core.clone();
     tauri::async_runtime::spawn(async move { connecting.connect().await });
     Ok(core)
@@ -112,6 +115,13 @@ pub fn run() {
                 if let Err(error) = overlay::apply(&handle, &settings.overlay) {
                     tracing::warn!("оверлей: {error:#}");
                 }
+                if let Err(error) = tray::start(&handle, &core) {
+                    tracing::warn!("значок у часов: {error:#}");
+                }
+                let by_system = std::env::args().any(|arg| arg == tray::AUTOSTART);
+                if by_system && settings.system.start_hidden && settings.system.tray {
+                    tray::start_hidden(&handle);
+                }
             }
             Ok(())
         })
@@ -121,6 +131,15 @@ pub fn run() {
                 return;
             }
             match event {
+                #[cfg(not(target_os = "android"))]
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let core = window.state::<Arc<Core>>();
+                    if core.store.settings().system.tray && tray::has_host() {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        core.notifier.set_visible(false);
+                    }
+                }
                 // Без главного окна оверлей держал бы приложение запущенным.
                 tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
                 tauri::WindowEvent::Focused(focused) => {
@@ -170,6 +189,16 @@ pub fn run() {
             commands::settings,
             commands::update_settings,
             commands::devices,
+            commands::cache_usage,
+            commands::clear_cache,
+            commands::reset_settings,
+            commands::set_look,
+            commands::set_unread,
+            commands::metered,
+            #[cfg(not(target_os = "android"))]
+            commands::pick_downloads,
+            #[cfg(target_os = "android")]
+            commands::notification_settings,
             commands::mic_test,
             commands::talk,
             commands::voice_state,
@@ -203,6 +232,18 @@ pub fn run() {
             people::end_session,
             people::privacy,
             people::set_privacy,
+            people::privacy_people,
+            people::set_privacy_people,
+            people::security,
+            people::change_security,
+            people::disconnect_site,
+            people::set_own_photo,
+            people::remove_own_photo,
+            people::account_notifications,
+            people::set_notify_scope,
+            people::forget_notify_exception,
+            people::set_contact_joined,
+            people::reset_notifications,
             people::group,
             people::group_members,
             people::rename_group,

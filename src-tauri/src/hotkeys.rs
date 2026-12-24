@@ -21,6 +21,7 @@ enum Action {
     Deafen,
     Talk,
     Overlay,
+    Leave,
 }
 
 /// Переназначает клавиши; возвращает те, что занять не удалось.
@@ -37,6 +38,7 @@ pub fn apply(app: &AppHandle, core: &Arc<Core>, keys: &Hotkeys) -> Vec<String> {
         (&keys.deafen, Action::Deafen),
         (&keys.push_to_talk, Action::Talk),
         (&keys.overlay, Action::Overlay),
+        (&keys.leave, Action::Leave),
     ];
     let mut failed = Vec::new();
     for (keys, action) in wanted.into_iter().filter(|(keys, _)| !keys.is_empty()) {
@@ -68,6 +70,10 @@ fn run(core: &Arc<Core>, action: Action, pressed: bool) {
             Action::Mute => core.voice.set_muted(!state.muted).await,
             Action::Deafen => core.voice.set_deafened(!state.deafened).await,
             Action::Overlay => core.toggle_overlay().await,
+            Action::Leave => {
+                core.voice.leave().await;
+                Ok(())
+            }
             Action::Talk => Ok(()),
         };
         if let Err(error) = result {

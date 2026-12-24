@@ -139,6 +139,7 @@ fn focus(core: &Core, token: Option<String>) {
     let Ok(app) = core.app() else { return };
     let Some(window) = app.get_webview_window("main") else { return };
     let _ = app.run_on_main_thread(move || {
+        let _ = window.show();
         let _ = window.unminimize();
         if let (Some(token), Ok(window)) = (token, window.gtk_window()) {
             window.set_startup_id(&token);

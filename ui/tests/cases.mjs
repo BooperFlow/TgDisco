@@ -302,7 +302,7 @@ export default {
   "настройки: все вкладки, оверлей, горячая клавиша": async (page, assert) => {
     await enter(page);
     await page.click("[aria-label='Настройки']");
-    for (const tab of ["Мой аккаунт", "Уведомления", "Конфиденциальность", "Устройства", "Настройки чатов", "Звук и голос", "Стрим", "Клавиши", "Оверлей", "Плагины", "О программе"]) {
+    for (const tab of ["Мой аккаунт", "Уведомления", "Конфиденциальность", "Настройки чатов", "Данные и память", "Устройства", "Звук и голос", "Стрим", "Клавиши", "Оверлей", "Система", "Плагины", "О программе"]) {
       await page.click(".settings nav button", tab);
       await page.shot(`settings-${tab}`);
     }
@@ -315,6 +315,130 @@ export default {
     await page.until(`mock.state.settings.hotkeys.mute === "Ctrl+Alt+K"`);
     await page.run(`void window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, altKey: true }))`);
     await page.until(`mock.state.voice.muted`, "клавиша должна выключить микрофон");
+  },
+
+  "уведомления: разделы аккаунта, исключения, сброс, счётчик": async (page, assert) => {
+    await enter(page);
+    await page.until(`window.mock.calls.some(([n, a]) => n === "set_unread" && a.count === 134)`, "непрочитанные без заглушённых");
+    await page.click("[aria-label='Настройки']");
+    await page.click(".settings nav button", "Уведомления");
+    await page.until(`document.querySelectorAll(".settings-page details").length === 3`, "разделы");
+    const scope = (n) => `document.querySelectorAll(".settings-page details")[${n}]`;
+    await page.run(`void (${scope(1)}.open = true)`);
+    assert.match(await page.run(`${scope(1)}.innerText`), /Музыканты[^]*Без звука[^]*Заглушить отдельный чат/);
+    await page.shot("settings-notify-scope");
+    await page.run(`void ${scope(1)}.querySelectorAll(".switch")[1].click()`);
+    await page.until(`mock.state.account.scopes[1].sound === true`);
+    assert.equal(await page.run(`mock.state.account.scopes[1].enabled`), true, "остальное не меняется");
+    await page.run(`(() => { const e = ${scope(0)}.querySelector("select"); e.value = "2"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await page.until(`document.querySelector(".settings-page").textContent.includes("Исключений: 1") && ${scope(0)}.textContent.includes("Костя")`, "новое исключение");
+    assert.deepEqual((await page.called("mute_chat")).at(-1), { chatId: 2, topicId: null, seconds: null });
+    await page.run(`void [...${scope(0)}.querySelectorAll("button")].find((b) => b.textContent === "Убрать").click()`);
+    await page.until(`!${scope(0)}.querySelector("details .link") && mock.state.account.scopes[0].exceptions.length === 0`);
+    await page.click(".settings-page .switch");
+    await page.until(`mock.state.settings.notifications.enabled === false`);
+    await page.click(".settings-page .link.danger", "Сбросить");
+    await page.click(".dialog .danger-button", "Сбросить");
+    await page.until(`mock.state.account.scopes[1].exceptions.length === 0 && document.querySelector(".settings nav .selected")?.textContent.includes("Уведомления")`, "сброс и возврат в раздел");
+  },
+
+  "приватность: исключения, сроки, сайты": async (page, assert) => {
+    await enter(page);
+    await page.click("[aria-label='Настройки']");
+    await page.click(".settings nav button", "Конфиденциальность");
+    await page.click(".settings-page button.link", "Исключения: 1");
+    await page.until(`document.querySelector(".person")?.innerText.includes("Лена")`);
+    await page.run(`(() => { const e = document.querySelectorAll(".inside select")[1]; e.value = "2"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await page.until(`document.querySelectorAll(".person").length === 2`);
+    await page.shot("settings-privacy-people");
+    assert.deepEqual((await page.called("set_privacy_people")).at(-1), { topic: "last_seen", allow: [3], deny: [2] });
+    await page.until(`document.querySelector(".settings-page").textContent.includes("Исключения: 2")`);
+    const pick = (label, value) => page.run(`(() => { const row = [...document.querySelectorAll(".settings-page .row")].find((e) => e.textContent.includes(${JSON.stringify(label)})); const e = row.querySelector("select"); const text = e.selectedOptions[0].textContent; e.value = [...e.options].find((o) => o.textContent === ${JSON.stringify(value)}).value; e.dispatchEvent(new Event("change", { bubbles: true })); return text; })()`);
+    assert.equal(await pick("Автоудаление", "Неделя"), "Никогда");
+    assert.equal(await pick("Удалить мой аккаунт", "Год"), "18 месяцев");
+    assert.deepEqual((await page.called("change_security")).map((c) => c.change), [{ k: "history_ttl", v: 604800 }, { k: "account_ttl", v: 365 }]);
+    await page.click(".settings-page .link.danger", "Отключить");
+    assert.deepEqual(await page.called("disconnect_site"), [{ id: "9007199254740995" }]);
+    await page.click(".settings nav button", "Устройства");
+    assert.equal(await pick("Завершать сеанс", "3 месяца"), "6 месяцев");
+  },
+
+  "память и прокси: очистка, папка, адрес до входа": async (page, assert) => {
+    await enter(page);
+    await page.click("[aria-label='Настройки']");
+    await page.click(".settings nav button", "Данные и память");
+    await page.click(".settings-page button", "Очистить 759.0 МБ");
+    await page.until(`document.querySelector(".settings-page").textContent.includes("Очистить 0 Б")`);
+    await page.click(".settings-page button", "Выбрать");
+    await page.until(`mock.state.settings.storage?.downloads === "/media/диск/Видео"`);
+    await page.open("?auth=phone");
+    await page.click(".login .link", "прокси");
+    await page.type(".dialog input[placeholder^='например']", " 10.0.0.2 ");
+    await page.type(".dialog input[inputmode='numeric']", "1080");
+    await page.click(".dialog .switch");
+    await page.shot("proxy");
+    await page.click(".dialog button", "Сохранить");
+    await page.until(`mock.state.settings.proxy?.host === "10.0.0.2"`);
+    assert.deepEqual(await page.run(`mock.state.settings.proxy`), { enabled: true, host: "10.0.0.2", port: 1080, user: "", password: "" });
+    await page.click(".login .link", "Прокси включён");
+  },
+
+  "темы: текст читается в каждой теме и цвете": async (page, assert) => {
+    await enter(page);
+    await page.click("[aria-label='Настройки']");
+    await page.click(".settings nav button", "Настройки чатов");
+    // Цвета считает сам браузер, поэтому проверяется то, что действительно видно.
+    const pale = () => page.run(`(() => {
+      const probe = document.body.appendChild(document.createElement("i"));
+      const rgb = (value) => { probe.style.color = ""; probe.style.color = value; return getComputedStyle(probe).color.match(/[\\d.]+/g).slice(0, 3).map(Number); };
+      const light = (value) => { const [r, g, b] = rgb(value).map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+      const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+      const pairs = [["--text", "--main"], ["--text", "--rail"], ["--text", "--side"], ["--text", "--bubble"], ["--text", "--own"], ["--text", "--hover"], ["--dim", "--main"], ["--dim", "--side"], ["--dim", "--rail"], ["--dim", "--bubble"], ["--own-dim", "--own"], ["--accent-ink", "--accent"], ["--accent", "--side"], ["--accent", "--bubble"], ["--accent", "--own"], ["--accent-text", "--bubble"], ["--accent-text", "--own"], ["--link", "--side"], ["--link", "--bubble"], ["--link", "--own"], ["--danger-ink", "--danger"], ["--danger", "--side"], ["--warn", "--side"]];
+      const bad = pairs.map(([a, b]) => [a, b, contrast(\`var(\${a})\`, \`var(\${b})\`)]).filter(([, , c]) => c < 4.5);
+      for (let hue = 0; hue < 360; hue += 30) for (const back of ["--main", "--bubble"]) { const c = contrast(\`hsl(\${hue} 62% var(--name-light))\`, \`var(\${back})\`); if (c < 3.8) bad.push([\`имя \${hue}\`, back, c]); }
+      probe.remove();
+      return bad.map(([a, b, c]) => \`\${a} на \${b}: \${c.toFixed(1)}\`);
+    })()`);
+    const found = {};
+    for (const theme of ["Тёмная", "Чёрная", "Светлая"]) {
+      await page.click(".settings-page .chips button", theme);
+      for (const color of ["Бирюзовый", "Синий", "Фиолетовый", "Розовый", "Красный", "Оранжевый", "Зелёный"]) {
+        await page.click(`.accents [aria-label='${color}']`);
+        const bad = await pale();
+        if (bad.length) found[`${theme}, ${color}`] = bad;
+      }
+      await page.shot(`theme-${theme}`);
+    }
+    assert.deepEqual(found, {});
+    await page.until(`window.mock.calls.some(([n, a]) => n === "set_look" && a.light && !a.system && a.color === 0xffe4ecea)`, "рамка окна следует за темой");
+    await page.click(".settings-page .chips button", "Как в системе");
+    await page.click(".wallpapers button", "Сумерки");
+    await page.until(`window.mock.calls.at(-1)[0] === "update_settings" && mock.state.settings.appearance.wallpaper === "dusk"`);
+    assert.match(await page.run(`getComputedStyle(document.querySelector(".main .messages")).backgroundImage`), /gradient/);
+  },
+
+  "сообщения: двойное нажатие и фото по нажатию": async (page, assert) => {
+    await enter(page);
+    const twice = (selector) => page.run(`void document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+    await twice(".main .message .text");
+    await page.until(`window.mock.calls.some(([n]) => n === "react")`);
+    assert.equal((await page.called("react"))[0].emoji, null, "свою реакцию двойное нажатие снимает");
+    await twice(".main .message .author");
+    assert.equal((await page.called("react")).length, 1, "у имени нажатие своё");
+    await page.run(`void Object.assign(mock.state.settings, { appearance: { double_click: "reply" }, storage: { photos: "never" } })`);
+    await page.click("[aria-label='Настройки']");
+    await page.click(".settings nav button", "Настройки чатов");
+    await page.run(`(() => { const e = [...document.querySelectorAll(".settings-page select")].at(-1); e.value = "1"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await page.click(".settings nav button", "Данные и память");
+    await page.run(`(() => { const row = [...document.querySelectorAll(".settings-page .row")].find((e) => e.textContent.includes("Загружать фото")); const e = row.querySelector("select"); e.value = "1"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await page.click("[aria-label='Закрыть']");
+    await twice(".main .message .text");
+    await page.until(`!!document.querySelector(".composer").parentElement.innerText.includes("Всем привет")`, "ответ на сообщение");
+    await page.click(".channel", "клипы");
+    await page.until(`!!document.querySelector(".picture .later")`, "фото ждёт нажатия");
+    await page.shot("photo-later");
+    await page.click(".picture", "Загрузить");
+    await page.until(`!!document.querySelector(".picture img") && !document.querySelector(".viewer")`);
   },
 
   "плагины: команда, панель, изоляция": async (page, assert) => {
@@ -347,6 +471,29 @@ export default {
     assert.equal(await page.run(`getComputedStyle(document.querySelector(".sidebar")).display`), "none");
     await page.click("[aria-label='Назад']");
     await page.until(`getComputedStyle(document.querySelector(".sidebar")).display !== "none"`);
+  },
+
+  "телефон: настройки списком, «назад» возвращает к нему": async (page, assert) => {
+    await page.open("?phone", [390, 800]);
+    await page.click("[aria-label='Настройки']");
+    const shown = (selector) => page.run(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).display !== "none"`);
+    const back = () => page.run(`!window.dispatchEvent(new CustomEvent("tgd-back", { cancelable: true }))`);
+    assert.deepEqual([await shown(".settings nav"), await shown(".settings-page")], [true, false]);
+    assert.doesNotMatch(await page.text(".settings nav"), /Клавиши|Система/);
+    await page.shot("phone-settings");
+    await page.click(".settings nav button", "Уведомления");
+    await page.until(`document.querySelectorAll(".settings-page details").length === 3`);
+    assert.deepEqual([await shown(".settings nav"), await shown(".settings-page")], [false, true]);
+    await page.shot("phone-settings-notifications");
+    assert.equal(await page.run(`document.documentElement.scrollWidth`), 390);
+    assert.equal(await back(), true);
+    await page.until(`getComputedStyle(document.querySelector(".settings nav")).display !== "none"`, "список разделов");
+    await page.click(".settings nav button", "Настройки чатов");
+    await page.shot("phone-settings-chats");
+    await page.click("[aria-label='К разделам']");
+    await page.until(`getComputedStyle(document.querySelector(".settings nav")).display !== "none"`);
+    assert.equal(await back(), true);
+    await page.until(`!document.querySelector(".dialog")`, "из списка — к чатам");
   },
 
   "телефон: кнопка «назад» закрывает верхнее и отпускает приложение": async (page, assert) => {

@@ -633,6 +633,7 @@ impl Telegram {
                 attachment: None,
                 reactions: Vec::new(),
                 service: true,
+                pins: false,
             },
             tl::enums::Message::Message(m) => {
                 let chat_id = dialog_id(m.peer_id.clone());
@@ -661,6 +662,7 @@ impl Telegram {
                         .and_then(|media| attachment(media, chat_id, m.id, m.media_unread)),
                     reactions: m.reactions.as_ref().map(reactions).unwrap_or_default(),
                     service: false,
+                    pins: false,
                 }
             }
             tl::enums::Message::Service(m) => {
@@ -681,11 +683,12 @@ impl Telegram {
                     edited: false,
                     outgoing: m.out,
                     mentioned: false,
-                    silent: true,
+                    silent: m.silent,
                     reply_to: None,
                     attachment: None,
                     reactions: Vec::new(),
                     service: true,
+                    pins: matches!(m.action, tl::enums::MessageAction::PinMessage),
                 }
             }
         }

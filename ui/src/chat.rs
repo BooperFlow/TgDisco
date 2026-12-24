@@ -5,7 +5,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
 use tgd_shared::{
-    Attachment, AttachmentKind, EntityKind, Message, PluginInfo, Span, User, split_spans,
+    Attachment, AttachmentKind, DoubleClick, EntityKind, Message, PluginInfo, Span, User,
+    split_spans,
 };
 use wasm_bindgen::JsCast;
 use web_sys::{KeyboardEvent, MouseEvent};
@@ -18,7 +19,7 @@ use crate::state::{App, Dialog, History, OpenChat, Place, Screen, Target, app};
 use crate::stickers::StickerPanel;
 use crate::widgets::{Glyph, Icon, IconButton, Popover, UserAvatar};
 
-const QUICK_REACTIONS: [&str; 8] = ["👍", "❤", "🔥", "😁", "😢", "🎉", "🤔", "👎"];
+pub const QUICK_REACTIONS: [&str; 8] = ["👍", "❤", "🔥", "😁", "😢", "🎉", "🤔", "👎"];
 const MAX_FILE: u32 = 200 * 1024 * 1024;
 
 /// Правая часть окна: чат, сцена голосового канала или приглашение что-нибудь выбрать.
@@ -369,6 +370,14 @@ fn MessageRow(row: Row, draft: Draft) -> impl IntoView {
     };
     let picker = RwSignal::new(false);
     let (to_reply, to_edit) = (message.clone(), message.clone());
+    let double_reply = message.clone();
+    let mine: Vec<String> =
+        message.reactions.iter().filter(|r| r.mine).map(|r| r.emoji.clone()).collect();
+    let reply_to = move |message: &Message| {
+        draft.editing.set(None);
+        draft.reply.set(Some(message.clone()));
+        focus(draft);
+    };
     let big = is_big_emoji(&message.text) && message.attachment.is_none();
     let kind = message.attachment.as_ref().map(|a| a.kind);
     // Стикерам, кружкам и крупным эмодзи рамка только мешает.
@@ -393,7 +402,32 @@ fn MessageRow(row: Row, draft: Draft) -> impl IntoView {
     let outgoing = message.outgoing;
     view! {
         {separator}
-        <article class="message" class:head=head class:own=outgoing class:mentioned=message.mentioned tabindex="0">
+        <article
+            class="message"
+            class:head=head
+            class:own=outgoing
+            class:mentioned=message.mentioned
+            tabindex="0"
+            on:dblclick=move |event| {
+                // У кнопок, ссылок и проигрывателей двойное нажатие своё.
+                if !api::on_plain(&event) {
+                    return;
+                }
+                let look = app.settings.with_untracked(|s| s.appearance.clone());
+                match look.double_click {
+                    DoubleClick::React => {
+                        api::clear_selection();
+                        let mine = mine.contains(&look.reaction);
+                        react(look.reaction, mine);
+                    }
+                    DoubleClick::Reply => {
+                        api::clear_selection();
+                        reply_to(&double_reply);
+                    }
+                    DoubleClick::Nothing => {}
+                }
+            }
+        >
             {head.then(|| view! {
                 <button class="author-avatar" aria-label="Профиль" on:click=profile on:contextmenu=person_menu>
                     <UserAvatar user=author.clone() />
@@ -444,11 +478,7 @@ fn MessageRow(row: Row, draft: Draft) -> impl IntoView {
                         }>{emoji}</button>
                     }).collect_view()}
                 </Popover>
-                <IconButton icon=Icon::Reply label="Ответить" on_press=move || {
-                    draft.editing.set(None);
-                    draft.reply.set(Some(to_reply.clone()));
-                    focus(draft);
-                } />
+                <IconButton icon=Icon::Reply label="Ответить" on_press=move || reply_to(&to_reply) />
                 {(message.outgoing && !message.text.is_empty()).then(|| view! {
                     <IconButton icon=Icon::Edit label="Изменить" on_press=move || start_editing(draft, &to_edit) />
                 })}
@@ -583,7 +613,11 @@ fn Picture(attachment: Attachment, message: i32) -> impl IntoView {
         true => (attachment.preview.clone(), "image/jpeg".to_owned()),
         false => (Some(attachment.key.clone()), attachment.mime.clone()),
     };
-    if let Some(key) = key {
+    // Без автозагрузки первое нажатие загружает фото, а второе открывает.
+    let waiting = RwSignal::new(!app.loads_photos() && !video);
+    let load = move || {
+        let Some(key) = key.clone() else { return };
+        let mime = mime.clone();
         spawn_local(async move {
             match api::media_url(&key, &mime).await {
                 Ok(loaded) => {
@@ -594,7 +628,11 @@ fn Picture(attachment: Attachment, message: i32) -> impl IntoView {
                 }
             }
         });
+    };
+    if app.loads_photos() {
+        load();
     }
+    let size = file_size(attachment.size);
     let facts = video.then(|| match attachment.duration {
         Some(length) => clock(length.into()),
         None => file_size(attachment.size),
@@ -603,6 +641,10 @@ fn Picture(attachment: Attachment, message: i32) -> impl IntoView {
     let alt = if video { String::new() } else { name.clone() };
     view! {
         <button class="picture" title=name style=ratio on:click=move |_| {
+            if waiting.get_untracked() {
+                waiting.set(false);
+                return load();
+            }
             if video && player::native(app) {
                 return player::watch(app, message, &attachment);
             }
@@ -611,6 +653,9 @@ fn Picture(attachment: Attachment, message: i32) -> impl IntoView {
             {move || match (url.get(), failed.get() && !video) {
                 (Some(url), _) => view! { <img src=url alt=alt.clone() /> }.into_any(),
                 (None, true) => "Не удалось загрузить".into_any(),
+                (None, false) if waiting.get() => view! {
+                    <span class="later"><Glyph icon=Icon::Download /> "Загрузить" <small>{size.clone()}</small></span>
+                }.into_any(),
                 (None, false) => ().into_any(),
             }}
             {facts.map(|facts| view! {

@@ -2,8 +2,9 @@
 
 use tauri::ipc::Request;
 use tgd_shared::{
-    Audience, AuthState, Device, GroupInfo, GroupMember, GroupPermissions, Message, OwnProfile,
-    PrivacyRule, PrivacyTopic, Profile, Sticker, StickerSet, User,
+    AccountNotifications, Audience, AuthState, Devices, GroupInfo, GroupMember, GroupPermissions,
+    Message, OwnProfile, PrivacyPeople, PrivacyRule, PrivacyTopic, Profile, ScopeRules, Security,
+    SecurityChange, Sticker, StickerSet, User,
 };
 
 use crate::commands::{Answer, Shared, blocking, body, header, text};
@@ -37,7 +38,7 @@ pub async fn update_own_profile(core: Shared<'_>, profile: OwnProfile) -> Answer
 }
 
 #[tauri::command]
-pub async fn account_devices(core: Shared<'_>) -> Answer<Vec<Device>> {
+pub async fn account_devices(core: Shared<'_>) -> Answer<Devices> {
     core.telegram().map_err(text)?.devices().await.map_err(text)
 }
 
@@ -55,6 +56,81 @@ pub async fn privacy(core: Shared<'_>) -> Answer<Vec<PrivacyRule>> {
 #[tauri::command]
 pub async fn set_privacy(core: Shared<'_>, topic: PrivacyTopic, audience: Audience) -> Answer<()> {
     core.telegram().map_err(text)?.set_privacy(topic, audience).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn privacy_people(core: Shared<'_>, topic: PrivacyTopic) -> Answer<PrivacyPeople> {
+    core.telegram().map_err(text)?.privacy_people(topic).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn set_privacy_people(
+    core: Shared<'_>,
+    topic: PrivacyTopic,
+    allow: Vec<i64>,
+    deny: Vec<i64>,
+) -> Answer<()> {
+    let telegram = core.telegram().map_err(text)?;
+    telegram.set_privacy_people(topic, &allow, &deny).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn security(core: Shared<'_>) -> Answer<Security> {
+    core.telegram().map_err(text)?.security().await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn change_security(core: Shared<'_>, change: SecurityChange) -> Answer<()> {
+    core.telegram().map_err(text)?.change_security(change).await.map_err(text)
+}
+
+/// Без `id` отключает все сайты.
+#[tauri::command]
+pub async fn disconnect_site(core: Shared<'_>, id: Option<String>) -> Answer<()> {
+    core.telegram().map_err(text)?.disconnect_site(id.as_deref()).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn set_own_photo(core: Shared<'_>, request: Request<'_>) -> Answer<()> {
+    let name = header(&request, "x-name").unwrap_or_else(|| "photo.jpg".into());
+    let data = body(&request)?;
+    let me = core.telegram().map_err(text)?.set_own_photo(&name, data).await.map_err(text)?;
+    core.set_auth(AuthState::Ready { me });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn remove_own_photo(core: Shared<'_>) -> Answer<()> {
+    let me = core.telegram().map_err(text)?.remove_own_photo().await.map_err(text)?;
+    core.set_auth(AuthState::Ready { me });
+    Ok(())
+}
+
+// -------------------------------------------------------------------- уведомления аккаунта
+
+#[tauri::command]
+pub async fn account_notifications(core: Shared<'_>) -> Answer<AccountNotifications> {
+    core.telegram().map_err(text)?.account_notifications().await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn set_notify_scope(core: Shared<'_>, rules: ScopeRules) -> Answer<()> {
+    core.telegram().map_err(text)?.set_notify_scope(&rules).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn forget_notify_exception(core: Shared<'_>, chat_id: i64) -> Answer<()> {
+    core.telegram().map_err(text)?.forget_notify_exception(chat_id).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn set_contact_joined(core: Shared<'_>, notify: bool) -> Answer<()> {
+    core.telegram().map_err(text)?.set_contact_joined(notify).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn reset_notifications(core: Shared<'_>) -> Answer<()> {
+    core.telegram().map_err(text)?.reset_notifications().await.map_err(text)
 }
 
 // -------------------------------------------------------------------- группы

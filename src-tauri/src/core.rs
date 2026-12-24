@@ -1,17 +1,22 @@
 //! Общее состояние приложения: вход, настройки, голос, плагины.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter};
-use tgd_shared::{AppEvent, AuthState, EVENT_NAME, PlatformInfo, Settings};
+use tgd_shared::{
+    AppEvent, AuthState, CacheUsage, EVENT_NAME, PlatformInfo, ProxySettings, Settings,
+};
 use tgd_telegram::{ApiCredentials, Listeners, Telegram, explain};
 
 use crate::notify::Notifier;
 use crate::overlay;
 use crate::plugins::Plugins;
+use crate::storage;
 use crate::store::{Store, builtin_api};
 use crate::update::Updates;
 use crate::voice::Voice;
@@ -32,6 +37,8 @@ pub struct Core {
     auth: Mutex<AuthState>,
     /// Подключение и выход не должны идти одновременно: они делят файл сессии.
     connecting: tokio::sync::Mutex<()>,
+    /// Номер последней попытки подключиться: остальные устарели.
+    attempts: AtomicU32,
 }
 
 impl Core {
@@ -50,6 +57,7 @@ impl Core {
             telegram: Mutex::default(),
             auth: Mutex::new(AuthState::Connecting),
             connecting: Default::default(),
+            attempts: AtomicU32::new(0),
         });
         core.notifier.start(&core);
         Ok(core)
@@ -79,6 +87,7 @@ impl Core {
             version: env!("CARGO_PKG_VERSION").into(),
             global_hotkeys: global_hotkeys(),
             overlay_on_top: overlay::stays_on_top(),
+            tray: has_tray(),
             has_builtin_api: builtin_api().is_some(),
             crashed: self.crashed,
         }
@@ -103,19 +112,36 @@ impl Core {
 
     /// Подключается с сохранёнными ключами и выясняет, вошёл ли пользователь.
     pub async fn connect(self: &Arc<Self>) {
+        // Прежняя попытка могла зависнуть без ответа: обрываем её, а не ждём.
+        let attempt = self.attempts.fetch_add(1, Relaxed) + 1;
+        self.close();
         let _guard = self.connecting.lock().await;
+        if self.outdated(attempt) {
+            return;
+        }
         let Some(api) = self.store.api() else {
             self.set_auth(AuthState::NeedApi);
             return;
         };
         self.set_auth(AuthState::Connecting);
-        if let Err(error) = self.open(api).await {
+        if let Err(error) = self.open(api, attempt).await {
+            if self.outdated(attempt) {
+                return;
+            }
             tracing::error!("подключение: {error:#}");
-            self.notice(true, explain(&error));
+            let hint = match self.store.settings().proxy.enabled {
+                true => " Включён прокси — проверьте и его.",
+                false => "",
+            };
+            self.notice(true, format!("{}{hint}", explain(&error)));
         }
     }
 
-    async fn open(self: &Arc<Self>, api: ApiCredentials) -> Result<()> {
+    fn outdated(&self, attempt: u32) -> bool {
+        self.attempts.load(Relaxed) != attempt
+    }
+
+    async fn open(self: &Arc<Self>, api: ApiCredentials, attempt: u32) -> Result<()> {
         self.close();
         let core = Arc::downgrade(self);
         let voice = Arc::downgrade(&self.voice);
@@ -132,9 +158,16 @@ impl Core {
                 }
             }),
         };
-        let telegram = Telegram::connect(api, &self.data_dir, &self.cache_dir, listeners).await?;
+        let proxy = self.store.settings().proxy;
+        let proxy = proxy.enabled.then_some(&proxy);
+        let telegram =
+            Telegram::connect(api, &self.data_dir, &self.cache_dir, listeners, proxy).await?;
         *self.telegram.lock() = Some(telegram.clone());
         self.voice.set_telegram(Some(telegram.clone()));
+        if self.outdated(attempt) {
+            self.close();
+            bail!("начата новая попытка");
+        }
         let state = telegram.auth_state().await?;
         self.set_auth(state);
         Ok(())
@@ -170,6 +203,10 @@ impl Core {
         if new.overlay != old.overlay {
             self.show_overlay(&new).await?;
         }
+        #[cfg(not(target_os = "android"))]
+        if new.system.autostart != old.system.autostart {
+            crate::tray::set_autostart(self.app()?, new.system.autostart)?;
+        }
         // Права плагинов и громкости людей меняют только их собственные команды.
         let new = self.store.update(|settings| {
             let (plugins, volumes) = (settings.plugins.clone(), settings.user_volumes.clone());
@@ -189,10 +226,40 @@ impl Core {
         if new.notifications != old.notifications {
             self.notifier.settings_changed();
         }
+        if new.storage != old.storage {
+            self.sweep_storage().await;
+        }
+        // Выключенный прокси можно править сколько угодно: связь от этого не рвётся.
+        let route = |proxy: &ProxySettings| proxy.enabled.then(|| proxy.clone());
+        if route(&new.proxy) != route(&old.proxy) {
+            let core = self.clone();
+            tauri::async_runtime::spawn(async move {
+                core.voice.leave().await;
+                core.connect().await;
+            });
+        }
         if new != old {
             self.emit(AppEvent::SettingsChanged(new));
         }
         Ok(())
+    }
+
+    // ---------------------------------------------------------------- память
+
+    pub async fn cache_usage(&self) -> CacheUsage {
+        let folder = self.cache_dir.clone();
+        tokio::task::spawn_blocking(move || storage::usage(&folder)).await.unwrap_or_default()
+    }
+
+    pub async fn clear_cache(&self) -> Result<()> {
+        let folder = self.cache_dir.clone();
+        tokio::task::spawn_blocking(move || storage::clear(&folder)).await?
+    }
+
+    pub async fn sweep_storage(&self) {
+        let (folder, settings) = (self.cache_dir.clone(), self.store.settings().storage);
+        let sweep = move || storage::sweep(&folder, &settings, SystemTime::now());
+        let _ = tokio::task::spawn_blocking(sweep).await;
     }
 
     #[cfg(not(target_os = "android"))]
@@ -277,5 +344,15 @@ fn global_hotkeys() -> bool {
 
 #[cfg(target_os = "android")]
 fn global_hotkeys() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "android"))]
+fn has_tray() -> bool {
+    crate::tray::has_host()
+}
+
+#[cfg(target_os = "android")]
+fn has_tray() -> bool {
     false
 }

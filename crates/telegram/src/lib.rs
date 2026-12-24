@@ -10,7 +10,9 @@ mod markup;
 mod media;
 mod notify;
 mod profiles;
+mod proxy;
 mod rooms;
+mod security;
 mod stickers;
 mod updates;
 
@@ -27,13 +29,14 @@ use grammers_session::storages::SqliteSession;
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use grammers_tl_types as tl;
 use parking_lot::Mutex;
-use tgd_shared::AppEvent;
+use tgd_shared::{AppEvent, ProxySettings};
 
 pub use auth::{ApiCredentials, QrStep};
 pub use calls::{CallHandle, CallParticipant, JoinedCall, RemoteVideo, StreamPart};
 pub use chats::preview;
 pub use error::explain;
 pub use markup::parse as parse_markup;
+pub use notify::Attention;
 pub use updates::CallSignal;
 
 /// Куда уходят новости: интерфейсу и голосовому контроллеру.
@@ -68,6 +71,7 @@ impl Telegram {
         data_dir: &Path,
         cache_dir: &Path,
         listeners: Listeners,
+        proxy: Option<&ProxySettings>,
     ) -> Result<Arc<Self>> {
         create_private_dir(data_dir)?;
         std::fs::create_dir_all(cache_dir)?;
@@ -81,7 +85,12 @@ impl Telegram {
             threshold: Duration::from_secs(30),
             io_errors_as_flood_of: Some(Duration::from_secs(1)),
         };
+        let proxy_url = match proxy {
+            Some(proxy) => Some(proxy::address(proxy).await?),
+            None => None,
+        };
         let params = ConnectionParams {
+            proxy_url,
             retry_policy: Box::new(patience),
             device_model: format!("TgDisco ({})", std::env::consts::OS),
             app_version: env!("CARGO_PKG_VERSION").into(),

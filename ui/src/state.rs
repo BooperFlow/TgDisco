@@ -53,10 +53,12 @@ pub enum Tab {
     Privacy,
     Devices,
     Chats,
+    Storage,
     Voice,
     Stream,
     Hotkeys,
     Overlay,
+    System,
     Plugins,
     About,
 }
@@ -76,6 +78,10 @@ pub enum Action {
     Block(User),
     /// `None` — все сеансы, кроме этого.
     EndSession(Option<Device>),
+    DisconnectSites,
+    RemovePhoto,
+    ResetNotifications,
+    ResetSettings,
     LogOut,
 }
 
@@ -104,7 +110,9 @@ pub enum Dialog {
     Stream,
     /// Камер несколько — надо выбрать.
     Cameras(Vec<VideoSource>),
-    Settings(Tab),
+    /// `None` — с начала: на телефоне это список разделов.
+    Settings(Option<Tab>),
+    Proxy,
     ApprovePlugin(PluginManifest),
     Report,
     /// Фото или видео во всё окно; `id` — сообщение, чтобы листать соседние.
@@ -175,6 +183,8 @@ pub struct App {
     pub toasts: RwSignal<Vec<Toast>>,
     /// На телефоне список каналов и чат показываются по очереди.
     pub detail_open: RwSignal<bool>,
+    /// Платный ли сейчас интернет.
+    metered: RwSignal<bool>,
     unsaved: RwSignal<u32>,
     reloading: RwSignal<bool>,
     counter: RwSignal<u64>,
@@ -189,6 +199,14 @@ pub enum History {
 
 pub fn app() -> App {
     expect_context()
+}
+
+/// Сколько всего непрочитанного.
+fn unread(overview: &Overview, with_muted: bool) -> i32 {
+    let servers = overview.servers.iter().map(|s| (s.unread, s.muted));
+    let directs = overview.directs.iter().map(|d| (d.unread, d.muted));
+    let counted = servers.chain(directs).filter(|(_, muted)| with_muted || !muted);
+    counted.map(|(unread, _)| unread.max(0)).sum()
 }
 
 impl App {
@@ -222,6 +240,7 @@ impl App {
             dialog: RwSignal::new(None),
             toasts: RwSignal::default(),
             detail_open: RwSignal::new(false),
+            metered: RwSignal::new(false),
             unsaved: RwSignal::new(0),
             reloading: RwSignal::new(false),
             counter: RwSignal::new(0),
@@ -263,6 +282,16 @@ impl App {
             spawn_local(async move {
                 let args = json!({ "chatId": chat_id, "topicId": topic_id });
                 let _ = api::call::<Value>("viewing", args).await;
+            });
+        });
+        Effect::new(move |_| {
+            let settings = self.settings.with(|s| s.notifications.clone());
+            let count = match settings.badge && !self.platform.with(|p| p.mobile) {
+                true => self.overview.with(|o| unread(o, settings.count_muted)),
+                false => 0,
+            };
+            spawn_local(async move {
+                let _ = api::call::<Value>("set_unread", json!({ "count": count })).await;
             });
         });
         let _ = window_event_listener(leptos::ev::focus, move |_| {
@@ -369,6 +398,21 @@ impl App {
             },
             Duration::from_millis(150),
         );
+    }
+
+    /// Загружать ли фото, не дожидаясь нажатия.
+    pub fn loads_photos(self) -> bool {
+        match self.settings.with_untracked(|s| s.storage.photos) {
+            AutoLoad::Always => true,
+            AutoLoad::Free => !self.metered.get_untracked(),
+            AutoLoad::Never => false,
+        }
+    }
+
+    fn check_metered(self) {
+        if self.platform.with_untracked(|p| p.mobile) {
+            self.fetch("metered", json!({}), move |now| self.metered.set(now));
+        }
     }
 
     pub fn load_devices(self) {
@@ -516,6 +560,7 @@ impl App {
         if self.screen.get_untracked() == Screen::Chat(chat.clone()) {
             return;
         }
+        self.check_metered();
         self.messages.set(Vec::new());
         self.screen.set(Screen::Chat(chat.clone()));
         self.load_history(chat, None);
