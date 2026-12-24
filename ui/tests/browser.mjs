@@ -42,11 +42,7 @@ await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
 const address = `http://127.0.0.1:${server.address().port}`;
 
 const profile = await mkdtemp(join(tmpdir(), "tgdisco-ui-"));
-const firefox = spawn("firefox", ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", "0"], {
-  stdio: ["ignore", "ignore", "pipe"],
-  // Новый Firefox без этого не пускает к снимкам и размеру окна.
-  env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" },
-});
+const firefox = spawn("firefox", ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", "0"], { stdio: ["ignore", "ignore", "pipe"] });
 let failures = 0;
 try {
   const socketUrl = await new Promise((resolve, reject) => {
@@ -80,8 +76,8 @@ try {
     });
   await send("session.new", { capabilities: {} });
   await send("session.subscribe", { events: ["log.entryAdded"] });
-  const { contexts } = await send("browsingContext.getTree", {});
-  const context = contexts[0].context;
+  // Первая вкладка нового Firefox служебная, управлять ею нельзя.
+  const { context } = await send("browsingContext.create", { type: "tab" });
 
   const page = {
     problems,

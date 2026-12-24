@@ -81,9 +81,11 @@ internal object ScreenShare {
     fun grant(context: Context, consent: Intent) {
         stop()
         val manager = context.getSystemService(MediaProjectionManager::class.java)
-        projection = manager.getMediaProjection(Activity.RESULT_OK, consent).also {
-            it.registerCallback(ending, mainThread)
+        val granted = checkNotNull(manager.getMediaProjection(Activity.RESULT_OK, consent)) {
+            "система не отдала запись экрана"
         }
+        granted.registerCallback(ending, mainThread)
+        projection = granted
     }
 
     /** Возвращает размер, в котором пойдёт картинка. */
@@ -109,6 +111,12 @@ internal object ScreenShare {
             "TgDisco", size.width, size.height, density,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, mainThread,
         )
+        if (display == null) {
+            surface.release()
+            helper.dispose()
+            egl.release()
+            error("система не дала снимать экран")
+        }
         val started = Session(chat, egl, helper, surface, display)
         session = started
         helper.startListening { frame -> accept(chat, helper.handler, frame) }

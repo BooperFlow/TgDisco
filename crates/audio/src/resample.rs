@@ -112,7 +112,10 @@ mod tests {
             }
             assert!((out.len() as i64 - to as i64).abs() < 100, "{from}->{to}: {}", out.len());
             let level = rms(&out[1000..out.len() - 1000]);
-            assert!((level - 0.7071).abs() < 0.01, "{from}->{to}: {level}");
+            assert!(
+                (level - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01,
+                "{from}->{to}: {level}"
+            );
         }
     }
 

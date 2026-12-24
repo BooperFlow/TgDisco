@@ -60,8 +60,10 @@ fn tail(text: &str, limit: usize) -> &str {
     if text.len() <= limit {
         return text;
     }
-    let from = text.ceil_char_boundary(text.len() - limit);
-    text[from..].split_once('\n').map_or("", |(_, rest)| rest)
+    let from = text.len() - limit;
+    // Байт перевода строки не встречается внутри букв UTF-8, поэтому граница всегда целая.
+    let line = text.as_bytes()[from..].iter().position(|byte| *byte == b'\n');
+    line.map_or("", |at| &text[from + at + 1..])
 }
 
 fn last_run_crashed(journal: &str) -> bool {
@@ -263,7 +265,7 @@ mod tests {
 
     #[test]
     fn tail_starts_from_a_whole_line() {
-        assert_eq!(tail("первая\nвторая\nтретья\n", 28), "третья\n");
+        assert_eq!(tail("первая\nвторая\nтретья\n", 20), "третья\n");
         assert_eq!(tail("коротко\n", 100), "коротко\n");
     }
 }
