@@ -4,7 +4,7 @@
 //! отдельная группа-комната. Сервер находит её через тему с названием «🔊 …», где создатель
 //! канала оставил приглашение. Обычные клиенты Telegram видят понятную тему со ссылкой.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -53,12 +53,18 @@ fn invite_from(text: &str) -> Option<&str> {
 struct Room {
     invite: String,
     chat: Option<i64>,
+    /// Группу уже убирали в архив и заглушали. Если человек потом вернул её, не спорим.
+    #[serde(default)]
+    hidden: bool,
 }
 
 /// Запоминает найденные комнаты, чтобы не искать приглашения при каждом открытии сервера.
 pub(crate) struct RoomBook {
     path: PathBuf,
     rooms: Mutex<HashMap<String, Room>>,
+    /// Группы, которые в этот запуск убрать не вышло: например, из них уже вышли.
+    stuck: Mutex<HashSet<i64>>,
+    hiding: tokio::sync::Mutex<()>,
 }
 
 impl RoomBook {
@@ -67,7 +73,12 @@ impl RoomBook {
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
-        Self { path, rooms: Mutex::new(rooms) }
+        Self {
+            path,
+            rooms: Mutex::new(rooms),
+            stuck: Default::default(),
+            hiding: Default::default(),
+        }
     }
 
     fn key(server: i64, topic: i32) -> String {
@@ -79,8 +90,29 @@ impl RoomBook {
     }
 
     fn set(&self, server: i64, topic: i32, room: Room) {
+        self.change(|rooms| {
+            rooms.insert(Self::key(server, topic), room);
+        });
+    }
+
+    /// Группы, которые ещё мозолят глаза в списке чатов Telegram.
+    fn visible(&self) -> Vec<i64> {
+        let stuck = self.stuck.lock();
+        let rooms = self.rooms.lock();
+        let visible = rooms.values().filter(|room| !room.hidden).filter_map(|room| room.chat);
+        visible.filter(|chat| !stuck.contains(chat)).collect()
+    }
+
+    fn set_hidden(&self, chat: i64) {
+        self.change(|rooms| {
+            let same = rooms.values_mut().filter(|room| room.chat == Some(chat));
+            same.for_each(|room| room.hidden = true);
+        });
+    }
+
+    fn change(&self, edit: impl FnOnce(&mut HashMap<String, Room>)) {
         let mut rooms = self.rooms.lock();
-        rooms.insert(Self::key(server, topic), room);
+        edit(&mut rooms);
         let saved = serde_json::to_vec(&*rooms)
             .map_err(anyhow::Error::from)
             .and_then(|data| Ok(std::fs::write(&self.path, data)?));
@@ -103,7 +135,7 @@ impl Telegram {
                 let author = dialog_id(topic.from_id.clone());
                 let invite = self.find_invite(server, topic.id, author).await?;
                 let chat = self.invited_chat(&invite).await?;
-                let room = Room { invite, chat };
+                let room = Room { invite, chat, hidden: false };
                 self.rooms.set(server, topic.id, room.clone());
                 room
             }
@@ -135,8 +167,29 @@ impl Telegram {
             return Ok(chat);
         }
         let chat = self.accept_invite(&room.invite).await?;
-        self.rooms.set(server, topic, Room { chat: Some(chat), ..room });
+        self.rooms.set(server, topic, Room { chat: Some(chat), hidden: false, ..room });
         Ok(chat)
+    }
+
+    /// Убирает группы голосовых каналов из списка чатов Telegram: без звука и в архив.
+    /// С каждой делает это один раз.
+    pub async fn hide_rooms(&self) {
+        let _guard = self.rooms.hiding.lock().await;
+        for chat in self.rooms.visible() {
+            match self.hide_room(chat).await {
+                Ok(()) => self.rooms.set_hidden(chat),
+                Err(error) => {
+                    tracing::warn!("группа голосового канала осталась в списке: {error:#}");
+                    self.rooms.stuck.lock().insert(chat);
+                }
+            }
+        }
+    }
+
+    async fn hide_room(&self, chat: i64) -> Result<()> {
+        // Сначала звук: чат со звуком возвращается из архива с первым же сообщением.
+        self.mute(chat, None, None).await?;
+        self.set_archived(chat, true).await
     }
 
     pub async fn create_voice_channel(&self, server: i64, name: &str) -> Result<i32> {
@@ -182,7 +235,8 @@ impl Telegram {
                     .reply_to(Some(topic)),
             )
             .await?;
-        self.rooms.set(server, topic, Room { invite: invite.into(), chat: Some(room) });
+        let room = Room { invite: invite.into(), chat: Some(room), hidden: false };
+        self.rooms.set(server, topic, room);
         Ok(topic)
     }
 }
@@ -190,6 +244,25 @@ impl Telegram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rooms_are_hidden_once_even_from_an_old_book() {
+        let path = std::env::temp_dir().join(format!("tgdisco-rooms-{}", std::process::id()));
+        // Так книга выглядела до того, как группы стали прятаться.
+        let old = r#"{"-1/5":{"invite":"a","chat":-10},"-1/6":{"invite":"b","chat":null}}"#;
+        std::fs::write(&path, old).unwrap();
+        let book = RoomBook::load(path.clone());
+        assert_eq!(book.visible(), [-10], "в чужие комнаты мы не вступали");
+        book.set_hidden(-10);
+        assert!(book.visible().is_empty());
+        assert!(RoomBook::load(path.clone()).visible().is_empty(), "после перезапуска тоже");
+        // Вышли и вступили снова: Telegram забыл и архив, и тишину.
+        book.set(-1, 5, Room { invite: "a".into(), chat: Some(-10), hidden: false });
+        assert_eq!(book.visible(), [-10]);
+        book.stuck.lock().insert(-10);
+        assert!(book.visible().is_empty(), "неудачу не повторяем до перезапуска");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn announcement_round_trips() {

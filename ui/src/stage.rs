@@ -16,7 +16,10 @@ pub fn toggle_camera(app: App) {
     }
     app.fetch("video_sources", json!({}), move |sources: VideoSources| {
         match sources.cameras.as_slice() {
-            [] => app.toast(true, "Камера не найдена"),
+            [] => {
+                let problem = sources.problem.unwrap_or_else(|| "Камера не найдена".into());
+                app.toast(true, problem);
+            }
             [only] => app.act("set_camera", json!({ "device": only.id })),
             _ => app.dialog.set(Some(Dialog::Cameras(sources.cameras))),
         }

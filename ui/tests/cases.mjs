@@ -37,8 +37,8 @@ export default {
     const [sent] = await page.called("send_text");
     assert.deepEqual(sent, { chatId: -1001, topicId: 1, replyTo: null, content: "привет" });
     assert.equal(await page.run(`document.querySelector(".composer textarea").value`), "");
-    const gap = await page.run(`(() => { const l = document.querySelector(".messages"); return l.scrollHeight - l.scrollTop - l.clientHeight; })()`);
-    assert.ok(gap < 5, `лента не прокручена вниз: ${gap}`);
+    // Лента прокручивается в следующем кадре после того, как сообщение появилось.
+    await page.until(`(() => { const l = document.querySelector(".messages"); return l.scrollHeight - l.scrollTop - l.clientHeight < 5; })()`, "лента прокручена вниз");
   },
 
   "чат: сообщения других каналов только увеличивают счётчик": async (page, assert) => {

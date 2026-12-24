@@ -169,7 +169,8 @@ pub fn open(core: &Core, chat: Place) {
     core.emit(AppEvent::OpenChat { chat_id: chat.0, topic_id: chat.1 });
 }
 
-/// «Прочитано» прямо из уведомления.
+/// «Прочитано» прямо из уведомления. В Windows такой кнопки у нас пока нет.
+#[cfg(not(windows))]
 pub async fn mark_read(core: &Core, chat: Place, up_to: i32) {
     core.notifier.read(chat, up_to);
     let answer = match core.telegram() {

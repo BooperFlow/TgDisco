@@ -161,7 +161,7 @@ fn AddChannel(server_id: i64) -> impl IntoView {
             <label>"Название" <input maxlength="60" autofocus bind:value=name /></label>
             <Show when=move || voice.get()>
                 <small>
-                    "В группе Telegram может идти только один звонок, поэтому для канала появится отдельная группа. TgDisco прячет её внутрь сервера."
+                    "В группе Telegram может идти только один звонок, поэтому для канала появится отдельная группа. TgDisco прячет её внутрь сервера, а в Telegram убирает в архив без звука."
                 </small>
             </Show>
             <button disabled=move || busy.get() || name.with(|n| n.trim().is_empty())>

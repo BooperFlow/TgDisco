@@ -91,6 +91,9 @@ pub struct VideoSource {
 pub struct VideoSources {
     pub screens: Vec<VideoSource>,
     pub cameras: Vec<VideoSource>,
+    /// Почему список камер может быть неполным.
+    #[serde(default)]
+    pub problem: Option<String>,
 }
 
 /// Кадр в ответе команды `video_frame`: заголовок и плоскости I420 подряд.

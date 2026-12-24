@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll};
 
 use anyhow::Result;
@@ -265,15 +266,60 @@ impl CallEngine {
 
     /// Экраны, окна и камеры. Опрос устройств медленный, поэтому уходит из рабочих потоков.
     pub async fn video_sources() -> Result<VideoSources> {
-        tokio::task::spawn_blocking(|| {
-            let devices = NTgCalls::get_media_devices()?;
-            let convert = |list: Vec<ntgcalls::DeviceInfo>| {
-                list.into_iter().map(|d| VideoSource { id: d.metadata, name: d.name }).collect()
-            };
-            Ok(VideoSources { screens: convert(devices.screen), cameras: convert(devices.camera) })
-        })
-        .await?
+        let listed = tokio::task::spawn_blocking(NTgCalls::get_media_devices).await?;
+        let convert = |list: Vec<ntgcalls::DeviceInfo>| {
+            list.into_iter().map(|d| VideoSource { id: d.metadata, name: d.name }).collect()
+        };
+        // Библиотека опрашивает звук, экраны и камеры разом: не ответил звуковой сервер —
+        // не отдаёт ничего. Показу экрана звук не нужен, поэтому его источник знаем сами.
+        let mut sources = match listed {
+            Ok(devices) => VideoSources {
+                screens: convert(devices.screen),
+                cameras: convert(devices.camera),
+                problem: None,
+            },
+            Err(error) => {
+                tracing::warn!("список экранов и камер: {error}");
+                VideoSources {
+                    screens: vec![whole_desktop()],
+                    cameras: Vec::new(),
+                    problem: Some(format!("Система не отдала список камер: {error}")),
+                }
+            }
+        };
+        if under_wayland() {
+            sources.screens = vec![portal_choice()];
+        }
+        Ok(sources)
     }
+}
+
+/// Все мониторы одной картинкой: этот номер WebRTC понимает на любой системе.
+fn whole_desktop() -> VideoSource {
+    VideoSource {
+        id: r#"{"id":-1,"display_id":-1}"#.into(), name: "Весь рабочий стол".into()
+    }
+}
+
+/// В Wayland программа не видит ни экранов, ни окон: выбор показывает сама система.
+///
+/// Номер каждый раз новый, потому что по нему WebRTC помнит прошлый выбор: со старым номером
+/// система молча показала бы то же окно, что и раньше.
+fn portal_choice() -> VideoSource {
+    static NEXT: AtomicU32 = AtomicU32::new(1_000_000);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    VideoSource {
+        id: format!(r#"{{"id":{id},"display_id":0}}"#),
+        name: "Экран или окно — система спросит, что показать".into(),
+    }
+}
+
+/// Тот же признак, по которому WebRTC выбирает способ захвата.
+fn under_wayland() -> bool {
+    let set = |name| std::env::var(name).unwrap_or_default();
+    cfg!(target_os = "linux")
+        && set("XDG_SESSION_TYPE").starts_with("wayland")
+        && !set("WAYLAND_DISPLAY").is_empty()
 }
 
 fn external_audio(channels: u8, bitrate: u32) -> AudioDescription {
@@ -488,6 +534,38 @@ mod tests {
         assert_eq!(frame.data.len(), width * height * 3 / 2, "{width}×{height}");
         let middle = frame.data[width * height / 2 + width / 2];
         assert!(middle.abs_diff(GREY) < 12, "яркость {middle} вместо {GREY}");
+    }
+
+    /// Картинка с экрана через системный выбор Wayland. Звуковой сервер при этом не нужен.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "нужен портал показа экрана"]
+    async fn the_screen_is_shown_without_a_sound_server() {
+        let sources = CallEngine::video_sources().await.unwrap();
+        println!("{sources:?}");
+        let [(sender, _sent), (viewer, mut seen)] = pair().await;
+        // В программе этот цикл крутит GTK.
+        NTgCalls::enable_glib_loop(true).unwrap();
+        viewer.enable_playback(CHAT).await.unwrap();
+        let screen =
+            VideoInput { device: sources.screens[0].id.clone(), width: 1280, height: 720, fps: 30 };
+        let media = MediaDescription {
+            microphone: Some(external_audio(1, VOICE_BITRATE)),
+            speaker: None,
+            camera: Some(video(&screen, MediaSource::Desktop)),
+            screen: None,
+        };
+        Portable(sender.0.set_stream_sources(CHAT, StreamMode::Capture, &media)).await.unwrap();
+        let blue = wait(&mut seen, |event| match event {
+            EngineEvent::Video(frame) if matches!(frame.source, FrameSource::Remote(_)) => {
+                let luma = (frame.width * frame.height) as usize;
+                let (y, u) = (frame.data[luma / 2], frame.data[luma + luma / 8]);
+                (y < 60 && u > 200).then_some((frame.width, frame.height, y, u))
+            }
+            _ => None,
+        })
+        .await;
+        println!("картинка дошла: {blue:?}");
     }
 
     /// Голосовой сервер на одного: принимает параметры входа и отвечает, как Telegram.

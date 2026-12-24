@@ -131,12 +131,19 @@ pub async fn log_out(core: Shared<'_>) -> Answer<()> {
 
 #[tauri::command]
 pub async fn overview(core: Shared<'_>) -> Answer<Overview> {
-    core.telegram().map_err(text)?.overview().await.map_err(text)
+    let telegram = core.telegram().map_err(text)?;
+    let overview = telegram.overview().await.map_err(text)?;
+    tauri::async_runtime::spawn(async move { telegram.hide_rooms().await });
+    Ok(overview)
 }
 
 #[tauri::command]
 pub async fn channels(core: Shared<'_>, server_id: i64) -> Answer<ServerChannels> {
-    core.telegram().map_err(text)?.channels(server_id).await.map_err(text)
+    let telegram = core.telegram().map_err(text)?;
+    let channels = telegram.channels(server_id).await.map_err(text)?;
+    // Среди каналов могли найтись новые группы-комнаты.
+    tauri::async_runtime::spawn(async move { telegram.hide_rooms().await });
+    Ok(channels)
 }
 
 #[derive(Serialize)]

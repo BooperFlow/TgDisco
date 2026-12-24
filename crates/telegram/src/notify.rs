@@ -279,6 +279,10 @@ impl Telegram {
             let until = Rule::read(&update.notify_settings).until?;
             let chat_id = dialog_id(peer.peer.clone());
             let name = self.directory.get(chat_id).name;
+            // Группы голосовых каналов заглушаем мы сами, человеку они ни о чём не скажут.
+            if chat_id < 0 && crate::rooms::is_room_title(&name) {
+                return None;
+            }
             Some(NotifyException { chat_id, name, muted: until > now() })
         };
         Ok(updates_of(&updates).iter().filter_map(exception).collect())
