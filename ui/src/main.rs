@@ -9,6 +9,7 @@ mod media;
 mod menus;
 mod overlay;
 mod people;
+mod player;
 mod rail;
 mod report;
 mod settings;

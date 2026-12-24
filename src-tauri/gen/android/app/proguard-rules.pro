@@ -2,3 +2,4 @@
 -keep class app.tgdisco.CallBridge { *; }
 -keep class app.tgdisco.AudioBridge { *; }
 -keep class app.tgdisco.Notifier { *; }
+-keep class app.tgdisco.PlayerBridge { *; }

@@ -1,15 +1,27 @@
 //! Файлы запрашиваются по текстовым ключам, чтобы интерфейс не знал о внутренностях Telegram.
 
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context, Result, bail};
 use grammers_client::media::{ChatPhoto, Downloadable, Media};
 use grammers_tl_types as tl;
+use parking_lot::Mutex;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::Telegram;
 
 /// Больше этого в память интерфейса не грузим — только сохранение на диск.
 const PREVIEW_LIMIT: usize = 64 * 1024 * 1024;
+
+/// Проигрыватель читает файл такими кусками; то же число — в `PlayerBridge.kt`.
+const PART: usize = 512 * 1024;
+
+/// Вложения, которые сейчас проигрываются: спрашивать о них Telegram на каждый кусок незачем.
+pub(crate) type Streams = Mutex<VecDeque<(String, Media)>>;
+
+const MAX_STREAMS: usize = 8;
 
 #[derive(Debug, PartialEq)]
 enum Key {
@@ -111,10 +123,84 @@ impl Telegram {
                 self.download(&thumbnail(document, size)).await?
             }
         };
-        if let Err(error) = tokio::fs::write(&path, &data).await {
-            tracing::warn!("кэш файлов: {error}");
+        keep(&path, &data).await;
+        Ok(data)
+    }
+
+    /// Полная длина вложения для проигрывателя.
+    pub async fn media_size(&self, key: &str) -> Result<u64> {
+        let path = self.cache_dir.join(message_key_name(key)?);
+        if let Ok(file) = tokio::fs::metadata(path).await {
+            return Ok(file.len());
+        }
+        let size = self.stream(key, false).await?.size();
+        Ok(size.context("длина вложения неизвестна")? as u64)
+    }
+
+    /// Кусок вложения номер `index` длиной [`PART`]; последний короче.
+    pub async fn media_part(&self, key: &str, index: i32) -> Result<Vec<u8>> {
+        let name = message_key_name(key)?;
+        let whole = self.cache_dir.join(&name);
+        if let Ok(mut file) = tokio::fs::File::open(&whole).await {
+            let mut data = Vec::new();
+            file.seek(std::io::SeekFrom::Start(index as u64 * PART as u64)).await?;
+            file.take(PART as u64).read_to_end(&mut data).await?;
+            return Ok(data);
+        }
+        let part = self.cache_dir.join(format!("{name}.{index}"));
+        if let Ok(data) = tokio::fs::read(&part).await {
+            return Ok(data);
+        }
+        let media = self.stream(key, false).await?;
+        let data = match self.download_part(&media, index).await {
+            // Ссылка на файл живёт пару часов — берём свежую.
+            Err(error) if error.is("FILE_REFERENCE_*") => {
+                self.download_part(&self.stream(key, true).await?, index).await?
+            }
+            answer => answer?,
+        };
+        let size = media.size().unwrap_or(usize::MAX);
+        // Короткое — сразу целиком, чтобы потом играло и без сети. Большие видео место не занимают.
+        if size <= PART {
+            keep(&whole, &data).await;
+        } else if size <= PREVIEW_LIMIT {
+            keep(&part, &data).await;
         }
         Ok(data)
+    }
+
+    async fn download_part(
+        &self,
+        media: &Media,
+        index: i32,
+    ) -> Result<Vec<u8>, grammers_client::InvocationError> {
+        let mut parts = self.client.iter_download(media).chunk_size(PART as i32).skip_chunks(index);
+        Ok(parts.next().await?.unwrap_or_default())
+    }
+
+    async fn stream(&self, key: &str, again: bool) -> Result<Media> {
+        if !again
+            && let Some((_, media)) = self.streams.lock().iter().find(|(known, _)| known == key)
+        {
+            return Ok(media.clone());
+        }
+        let Some(Key::Message { chat, id }) = Key::parse(key) else {
+            bail!("проиграть можно только вложение");
+        };
+        let media = self.message_media(chat, id).await?;
+        let mut streams = self.streams.lock();
+        streams.retain(|(known, _)| known != key);
+        streams.truncate(MAX_STREAMS - 1);
+        streams.push_front((key.to_owned(), media.clone()));
+        Ok(media)
+    }
+
+    /// То же, что [`Self::mark_heard`], по ключу вложения.
+    pub async fn mark_media_heard(&self, key: &str) -> Result<()> {
+        let Some(Key::Message { chat, id }) = Key::parse(key) else {
+            bail!("это не вложение");
+        };
+        self.mark_heard(chat, id).await
     }
 
     /// Файл с аватаром человека или группы — его показывает система, а не интерфейс.
@@ -152,6 +238,28 @@ impl Telegram {
             }
         }
         Ok(data)
+    }
+}
+
+/// Кладёт файл в кэш целиком: недописанный никто не увидит. Без кэша можно и обойтись.
+async fn keep(path: &Path, data: &[u8]) {
+    static TURN: AtomicU32 = AtomicU32::new(0);
+    let draft = path.with_added_extension(format!("tmp{}", TURN.fetch_add(1, Ordering::Relaxed)));
+    let kept = match tokio::fs::write(&draft, data).await {
+        Ok(()) => tokio::fs::rename(&draft, path).await,
+        failed => failed,
+    };
+    if let Err(error) = kept {
+        tracing::warn!("кэш файлов: {error}");
+        let _ = tokio::fs::remove_file(&draft).await;
+    }
+}
+
+/// Имя в кэше только для вложений сообщений.
+fn message_key_name(key: &str) -> Result<String> {
+    match Key::parse(key) {
+        Some(key @ Key::Message { .. }) => Ok(key.file_name()),
+        _ => bail!("проиграть можно только вложение"),
     }
 }
 
@@ -201,6 +309,14 @@ mod tests {
         assert_eq!(Key::parse("avatar:5:9"), Some(Key::Avatar { peer: 5, photo: 9 }));
         for bad in ["", "msg:1", "msg:../../x:1", "avatar:1:2:3", "file:1:2"] {
             assert_eq!(Key::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_attachments_are_played() {
+        assert_eq!(message_key_name("msg:-1001:7").unwrap(), "msg_-1001_7");
+        for bad in ["avatar:5:9", "frame:1:2", "msg:../x:1", ""] {
+            assert!(message_key_name(bad).is_err(), "{bad}");
         }
     }
 

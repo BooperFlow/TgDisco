@@ -4,18 +4,19 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use jni::objects::{GlobalRef, JClass, JString, JValue};
+use jni::JNIEnv;
+use jni::objects::{JClass, JString, JValue};
 use jni::sys::{jboolean, jint, jlong};
-use jni::{JNIEnv, JavaVM};
 use tgd_shared::{AppEvent, AuthState};
 
 use super::{Card, Place};
 use crate::core::Core;
+use crate::java::Bridge;
 
 /// Система даёт обработчику кнопки около десяти секунд.
 const REPLY_WAIT: Duration = Duration::from_secs(9);
 
-static JAVA: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
+static JAVA: Bridge = Bridge::new("уведомления Android");
 static CORE: OnceLock<Weak<Core>> = OnceLock::new();
 
 pub fn start(core: &Arc<Core>) {
@@ -26,24 +27,9 @@ fn core() -> Option<Arc<Core>> {
     CORE.get()?.upgrade()
 }
 
-async fn call<T: Send + 'static>(
-    action: impl FnOnce(&mut JNIEnv, &JClass) -> jni::errors::Result<T> + Send + 'static,
-) -> Result<T> {
-    tokio::task::spawn_blocking(move || {
-        let (vm, class) = JAVA.get().context("уведомления Android ещё не готовы")?;
-        let mut env = vm.attach_current_thread()?;
-        env.with_local_frame(16, |env| -> Result<T> {
-            // SAFETY: в `JAVA` лежит глобальная ссылка именно на класс.
-            let class = unsafe { JClass::from_raw(class.as_obj().as_raw()) };
-            action(env, &class).map_err(|error| tgd_calls::platform::describe(env, error))
-        })
-    })
-    .await?
-}
-
 pub async fn show(card: &Card, alert: bool) -> Result<()> {
     let card = serde_json::to_string(card)?;
-    call(move |env, class| {
+    JAVA.call(move |env, class| {
         let card = env.new_string(card)?;
         let args = [JValue::from(&card), alert.into()];
         env.call_static_method(class, "show", "(Ljava/lang/String;Z)V", &args)?.v()
@@ -52,7 +38,7 @@ pub async fn show(card: &Card, alert: bool) -> Result<()> {
 }
 
 pub async fn hide((chat, topic): Place) -> Result<()> {
-    call(move |env, class| {
+    JAVA.call(move |env, class| {
         let args = [JValue::Long(chat), JValue::Int(topic.unwrap_or(0))];
         env.call_static_method(class, "hide", "(JI)V", &args)?.v()
     })
@@ -60,22 +46,25 @@ pub async fn hide((chat, topic): Place) -> Result<()> {
 }
 
 pub async fn stay_connected(stay: bool, notify: bool) {
-    let answer = call(move |env, class| {
-        env.call_static_method(class, "stayConnected", "(ZZ)V", &[stay.into(), notify.into()])?.v()
-    })
-    .await;
+    let answer = JAVA
+        .call(move |env, class| {
+            env.call_static_method(class, "stayConnected", "(ZZ)V", &[stay.into(), notify.into()])?
+                .v()
+        })
+        .await;
     if let Err(error) = answer {
         tracing::warn!("связь в фоне: {error:#}");
     }
 }
 
 pub async fn background_allowed() -> Result<bool> {
-    call(|env, class| env.call_static_method(class, "backgroundAllowed", "()Z", &[])?.z()).await
+    JAVA.call(|env, class| env.call_static_method(class, "backgroundAllowed", "()Z", &[])?.z())
+        .await
 }
 
 /// Открывает системный вопрос и ждёт ответа.
 pub async fn allow_background() -> Result<bool> {
-    call(|env, class| env.call_static_method(class, "allowBackground", "()Z", &[])?.z()).await
+    JAVA.call(|env, class| env.call_static_method(class, "allowBackground", "()Z", &[])?.z()).await
 }
 
 /// Ответ прямо из уведомления.
@@ -101,10 +90,7 @@ fn place(chat: jlong, topic: jint) -> Place {
 
 #[unsafe(no_mangle)]
 extern "system" fn Java_app_tgdisco_Notifier_nativeInit(env: JNIEnv, class: JClass) {
-    match env.get_java_vm().and_then(|vm| Ok((vm, env.new_global_ref(class)?))) {
-        Ok(java) => drop(JAVA.set(java)),
-        Err(error) => tracing::error!("уведомления Android: {error}"),
-    }
+    JAVA.init(&env, class);
 }
 
 #[unsafe(no_mangle)]

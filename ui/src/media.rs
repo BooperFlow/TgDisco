@@ -9,6 +9,7 @@ use web_sys::{HtmlMediaElement, MouseEvent};
 
 use crate::api;
 use crate::chat::file_size;
+use crate::player;
 use crate::state::{Dialog, app};
 use crate::widgets::{Glyph, Icon, IconButton};
 
@@ -135,23 +136,45 @@ pub fn Sound(attachment: Attachment, chat: i64, message: i32, outgoing: bool) ->
     let loader = Loader::new();
     let playback = Playback::new(duration);
     let unheard = RwSignal::new(unheard);
-    let player = NodeRef::<html::Audio>::new();
-    let element = move || player.get_untracked().map(|audio| (*audio).clone());
+    let audio = NodeRef::<html::Audio>::new();
+    let element = move || audio.get_untracked().map(|audio| (*audio).clone());
     let wanted = RwSignal::new(false);
     let key = StoredValue::new(key);
     let mime = StoredValue::new(mime);
 
+    let native = player::native(app);
+    // Проигрыватель Android один на всех: берём от него только своё.
+    let mine = Memo::new(move |_| {
+        app.player.with(|state| state.clone().filter(|state| key.with_value(|k| *k == state.key)))
+    });
+    if native {
+        Effect::new(move |_| {
+            let state = mine.get();
+            playback.playing.set(state.as_ref().is_some_and(|state| state.playing));
+            loader.loading.set(state.as_ref().is_some_and(|state| state.loading));
+            playback.now.set(state.as_ref().map_or(0.0, |state| state.position));
+            let Some(state) = state else { return };
+            if state.length > 0.0 {
+                playback.length.set(state.length);
+            }
+            playback.speed.set(state.speed);
+            if state.playing && !outgoing {
+                unheard.set(false);
+            }
+        });
+    }
+
     // Заиграл другой — этот замолкает.
     Effect::new(move |_| {
         let mine = app.playing.with(|playing| playing.as_ref() == Some(&key.get_value()));
-        if !mine && let Some(audio) = player.get_untracked() {
+        if !mine && let Some(audio) = audio.get_untracked() {
             let _ = audio.pause();
         }
     });
     Effect::new(move |_| {
         if loader.url.with(Option::is_some)
             && wanted.get_untracked()
-            && let Some(audio) = player.get()
+            && let Some(audio) = audio.get()
         {
             let _ = audio.play();
         }
@@ -164,15 +187,21 @@ pub fn Sound(attachment: Attachment, chat: i64, message: i32, outgoing: bool) ->
         });
     });
     let toggle = move |_| {
+        if native {
+            return match mine.with_untracked(Option::is_some) {
+                true => player::control(app, "toggle", 0.0),
+                false => player::play(app, message, kind, playback.speed.get_untracked()),
+            };
+        }
         if playback.playing.get_untracked() {
-            if let Some(audio) = player.get_untracked() {
+            if let Some(audio) = audio.get_untracked() {
                 let _ = audio.pause();
             }
             return;
         }
         app.playing.set(Some(key.get_value()));
         wanted.set(true);
-        match player.get_untracked() {
+        match audio.get_untracked() {
             Some(audio) if loader.url.with_untracked(Option::is_some) => {
                 let _ = audio.play();
             }
@@ -186,7 +215,21 @@ pub fn Sound(attachment: Attachment, chat: i64, message: i32, outgoing: bool) ->
             });
         }
     };
-    let seek = move |event: MouseEvent| playback.seek(element(), clicked_part(&event));
+    let seek = move |event: MouseEvent| {
+        if native && mine.with_untracked(Option::is_none) {
+            return;
+        }
+        playback.seek(element(), clicked_part(&event));
+        if native {
+            player::control(app, "seek", playback.now.get_untracked());
+        }
+    };
+    let next_speed = move |_| {
+        playback.next_speed(element());
+        if native && mine.with_untracked(Option::is_some) {
+            player::control(app, "speed", playback.speed.get_untracked());
+        }
+    };
     let heights = bars(&waveform, BARS);
     view! {
         <div class="sound" class:voice=voice>
@@ -235,11 +278,11 @@ pub fn Sound(attachment: Attachment, chat: i64, message: i32, outgoing: bool) ->
                     </Show>
                 </small>
             </div>
-            <button class="speed" title="Скорость" on:click=move |_| playback.next_speed(element())>
+            <button class="speed" title="Скорость" on:click=next_speed>
                 {move || format!("{}×", playback.speed.get())}
             </button>
-            <audio
-                node_ref=player
+            {(!native).then(|| view! { <audio
+                node_ref=audio
                 src=move || loader.url.get()
                 on:timeupdate=move |_| {
                     if let Some(audio) = element() {
@@ -262,7 +305,7 @@ pub fn Sound(attachment: Attachment, chat: i64, message: i32, outgoing: bool) ->
                         app.toast(true, "Не получилось воспроизвести этот звук");
                     }
                 }
-            ></audio>
+            ></audio> })}
         </div>
     }
 }
@@ -412,11 +455,17 @@ pub fn Viewer(id: i32, attachment: Attachment) -> impl IntoView {
     let zoomed = RwSignal::new(false);
     let Attachment { kind, key, mime, name, duration, .. } = attachment;
     loader.start(key.clone(), mime);
+    // На Android видео живёт в своём окне, здесь листаются только фото.
+    let native = player::native(app);
+    let shown = move |m: &Message| {
+        let video = m.attachment.as_ref().is_some_and(|a| a.kind == AttachmentKind::Video);
+        viewable(m) && !(native && video)
+    };
     let neighbour = move |forward: bool| {
         app.messages.with(|messages| {
             let mut list: Box<dyn Iterator<Item = &Message>> =
                 if forward { Box::new(messages.iter()) } else { Box::new(messages.iter().rev()) };
-            list.find(|m| viewable(m) && if forward { m.id > id } else { m.id < id })
+            list.find(|m| shown(m) && if forward { m.id > id } else { m.id < id })
                 .and_then(|m| Some(Dialog::Viewer { id: m.id, attachment: m.attachment.clone()? }))
         })
     };

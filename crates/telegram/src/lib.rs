@@ -56,6 +56,7 @@ pub struct Telegram {
     stickers: stickers::Shelf,
     /// Десятки аватаров сразу Telegram отклоняет, поэтому загрузки ждут очереди.
     downloads: tokio::sync::Semaphore,
+    streams: media::Streams,
     listeners: Arc<Listeners>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -107,6 +108,7 @@ impl Telegram {
             rules: Default::default(),
             stickers: Default::default(),
             downloads: tokio::sync::Semaphore::new(3),
+            streams: Default::default(),
             listeners: Arc::new(listeners),
             tasks: Mutex::new(vec![runner]),
         });

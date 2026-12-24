@@ -14,6 +14,15 @@
     <string name="reply">Ответить</string>
     <string name="mark_read">Прочитано</string>
     <string name="reply_failed">Ответ не отправлен</string>
+    <string name="player_channel">Проигрыватель</string>
+    <string name="video_failed">Это видео не удалось воспроизвести</string>
+    <string name="float_video">Видео в окошке</string>
+    <string name="float_denied">Окошко запрещено в настройках телефона</string>
+    <string name="close">Закрыть</string>
+    <string name="save">Сохранить</string>
+    <string name="saving">Сохраняем в «Загрузки»…</string>
+    <string name="saved">Видео сохранено в «Загрузки»</string>
+    <string name="save_failed">Не получилось сохранить видео</string>
     <string name="mute">Выключить микрофон</string>
     <string name="unmute">Включить микрофон</string>
     <string name="connecting">Подключение…</string>

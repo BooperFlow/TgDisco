@@ -76,9 +76,14 @@
       { manifest: manifest("theme-sunset", "Тема «Закат»", { style: "theme.css", description: "Тёплые цвета" }), enabled: false, needs_approval: false, style: null },
     ],
   };
-  const auth = new URLSearchParams(location.search).get("auth");
+  const params = new URLSearchParams(location.search);
+  const auth = params.get("auth");
   const handlers = [];
   const emit = (type, data) => handlers.forEach((handler) => handler({ payload: { type, data } }));
+  const setPlayer = (player) => {
+    state.player = player;
+    void emit("player", player);
+  };
   const setVoice = (change) => emit("voice", structuredClone(Object.assign(state.voice, change)));
 
   const frame = (key, after, maxWidth) => {
@@ -99,7 +104,7 @@
 
   const calls = [];
   const commands = {
-    platform: () => ({ os: "linux", mobile: false, version: "0.1.0", global_hotkeys: false, overlay_on_top: false, has_builtin_api: false, crashed: new URLSearchParams(location.search).has("crashed") }),
+    platform: () => ({ os: params.has("phone") ? "android" : "linux", mobile: params.has("phone"), version: "0.1.0", global_hotkeys: false, overlay_on_top: false, has_builtin_api: false, crashed: params.has("crashed") }),
     settings: () => state.settings,
     update_settings: ({ settings }) => void (state.settings = settings),
     auth_state: () => (auth === "api" ? { step: "need_api" } : auth === "phone" ? { step: "need_phone" } : { step: "ready", me }),
@@ -107,6 +112,11 @@
     update_state: () => state.update,
     check_update: () => state.update,
     install_update: () => null,
+    background_allowed: () => true,
+    player_state: () => state.player ?? null,
+    player_play: ({ tracks, speed }) => setPlayer({ ...tracks[0], playing: true, loading: false, position: 0.5, length: 2, speed }),
+    player_control: ({ action, value }) => setPlayer(action === "stop" ? null : { ...state.player, ...{ toggle: { playing: !state.player.playing }, pause: { playing: false }, seek: { position: value }, speed: { speed: value } }[action] }),
+    player_video: () => null,
     report: () => "TgDisco 0.1.0 (x86_64, релиз)\nСистема: Debian 13\n\nЖурнал, новое сверху:\n" + Array.from({ length: 200 }, (_, i) => `[${i} с] WARN tgd_audio: запись ${i}`).join("\n"),
     devices: () => ({
       inputs: [{ id: "usb", name: "Fifine USB Microphone", is_default: true }, { id: "web", name: "Встроенный микрофон", is_default: false }],
@@ -193,7 +203,7 @@
     },
     event: { listen: async (_, handler) => handlers.push(handler) },
   };
-  const label = new URLSearchParams(location.search).get("window") ?? "main";
+  const label = params.get("window") ?? "main";
   window.__TAURI_INTERNALS__ = { metadata: { currentWindow: { label } } };
   window.mock = { ready: () => handlers.length > 0, calls, emit, state, people, setVoice, message };
 })();

@@ -122,6 +122,8 @@ pub async fn qr_login(core: Shared<'_>) -> Answer<Option<String>> {
 
 #[tauri::command]
 pub async fn log_out(core: Shared<'_>) -> Answer<()> {
+    #[cfg(target_os = "android")]
+    crate::player::stop().await;
     core.log_out().await.map_err(text)
 }
 
@@ -309,33 +311,28 @@ pub async fn media(core: Shared<'_>, key: String) -> Answer<Response> {
 }
 
 /// Сохраняет вложение в «Загрузки» и возвращает путь.
-#[tauri::command]
-pub async fn save_media(core: Shared<'_>, key: String, name: String) -> Answer<String> {
-    let telegram = core.telegram().map_err(text)?;
+pub(crate) async fn save(core: &Core, key: &str, name: &str) -> anyhow::Result<String> {
+    let telegram = core.telegram()?;
     #[cfg(not(target_os = "android"))]
     {
-        let folder = core.app().map_err(text)?.path().download_dir().map_err(|e| e.to_string())?;
-        let path = telegram.save_media(&key, &name, folder).await.map_err(text)?;
-        Ok(path.display().to_string())
+        let folder = core.app()?.path().download_dir()?;
+        Ok(telegram.save_media(key, name, folder).await?.display().to_string())
     }
     // В общие «Загрузки» Android пускает только через свой каталог файлов.
     #[cfg(target_os = "android")]
     {
-        let folder = core
-            .app()
-            .map_err(text)?
-            .path()
-            .app_cache_dir()
-            .map_err(|e| e.to_string())?
-            .join("save");
-        let path = telegram.save_media(&key, &name, folder).await.map_err(text)?;
+        let folder = core.app()?.path().app_cache_dir()?.join("save");
+        let path = telegram.save_media(key, name, folder).await?;
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let saved = tgd_calls::platform::save_download(path.display().to_string(), name)
-            .await
-            .map_err(text);
+        let saved = tgd_calls::platform::save_download(path.display().to_string(), name).await;
         let _ = tokio::fs::remove_file(&path).await;
         saved
     }
+}
+
+#[tauri::command]
+pub async fn save_media(core: Shared<'_>, key: String, name: String) -> Answer<String> {
+    save(&core, &key, &name).await.map_err(text)
 }
 
 // -------------------------------------------------------------------- звук и голос

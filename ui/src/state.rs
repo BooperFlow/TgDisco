@@ -166,6 +166,8 @@ pub struct App {
     pub context: RwSignal<Option<Menu>>,
     /// Ключ голосового или трека, который сейчас звучит: одновременно играет один.
     pub playing: RwSignal<Option<String>>,
+    /// Проигрыватель Android; на компьютерах всегда пуст.
+    pub player: RwSignal<Option<PlayerState>>,
     /// Тема, которую надо открыть, как только загрузятся каналы сервера.
     wanted: RwSignal<Option<Option<i32>>>,
     pub update: RwSignal<UpdateState>,
@@ -214,6 +216,7 @@ impl App {
             menu: RwSignal::new(None),
             context: RwSignal::new(None),
             playing: RwSignal::new(None),
+            player: RwSignal::new(None),
             wanted: RwSignal::new(None),
             update: RwSignal::new(UpdateState::None),
             dialog: RwSignal::new(None),
@@ -231,7 +234,13 @@ impl App {
             Ok(event) => self.handle(event),
             Err(error) => leptos::logging::error!("событие {text}: {error}"),
         });
-        self.fetch("platform", json!({}), move |v| self.platform.set(v));
+        self.fetch("platform", json!({}), move |v: PlatformInfo| {
+            let mobile = v.mobile;
+            self.platform.set(v);
+            if mobile {
+                self.fetch("player_state", json!({}), move |v| self.player.set(v));
+            }
+        });
         self.fetch("settings", json!({}), move |v| self.settings.set(v));
         self.fetch("voice_state", json!({}), move |v| self.voice.set(v));
         self.fetch("auth_state", json!({}), move |v| self.signed(v));
@@ -935,6 +944,7 @@ impl App {
                 }
             }
             AppEvent::Update(state) => self.update.set(state),
+            AppEvent::Player(state) => self.player.set(state),
             AppEvent::DevicesChanged => self.load_devices(),
             AppEvent::Notice { error, text } => self.toast(error, text),
         }

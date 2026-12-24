@@ -10,6 +10,7 @@ class TgDiscoApp : Application() {
         System.loadLibrary("tgdisco_lib")
         CallBridge.start(this)
         AudioBridge.start(this)
+        PlayerBridge.start(this)
         Notifier.start(this)
     }
 }

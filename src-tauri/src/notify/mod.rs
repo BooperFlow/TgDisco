@@ -71,8 +71,14 @@ impl Card {
 
 enum Job {
     Message(Box<Message>),
-    Read { place: Place, up_to: i32 },
-    Deleted { chat: Option<i64>, ids: Vec<i32> },
+    Read {
+        place: Place,
+        up_to: i32,
+    },
+    Deleted {
+        chat: Option<i64>,
+        ids: Vec<i32>,
+    },
     /// Смахнули, не читая: в следующем уведомлении этих строк уже не будет.
     #[cfg(target_os = "android")]
     Dismissed(Place),

@@ -5,6 +5,7 @@ pub mod chat;
 pub mod notify;
 pub mod overlay;
 pub mod people;
+pub mod player;
 pub mod plugin;
 pub mod stickers;
 pub mod update;
@@ -15,6 +16,7 @@ pub use chat::*;
 pub use notify::*;
 pub use overlay::*;
 pub use people::*;
+pub use player::*;
 pub use plugin::*;
 pub use stickers::*;
 pub use update::*;
@@ -77,6 +79,8 @@ pub enum AppEvent {
     SettingsChanged(Settings),
     PluginsChanged,
     Update(UpdateState),
+    /// Что играет проигрыватель Android; `None` — его закрыли.
+    Player(Option<PlayerState>),
     /// Набор аудиоустройств изменился (подключили/отключили наушники и т.п.).
     DevicesChanged,
     /// Сообщение для всплывающего уведомления.

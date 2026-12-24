@@ -3,9 +3,13 @@ mod commands;
 mod core;
 #[cfg(not(target_os = "android"))]
 mod hotkeys;
+#[cfg(target_os = "android")]
+mod java;
 mod notify;
 mod overlay;
 mod people;
+#[cfg(target_os = "android")]
+mod player;
 mod plugins;
 mod report;
 mod store;
@@ -67,7 +71,10 @@ fn boot(data: PathBuf, cache: PathBuf) -> anyhow::Result<Arc<Core>> {
     let core = tauri::async_runtime::block_on(async { Core::new(data, cache, crashed) })?;
     *slot = Some(core.clone());
     #[cfg(target_os = "android")]
-    core.drive_overlay();
+    {
+        core.drive_overlay();
+        player::start(&core);
+    }
     update::watch(&core);
     let connecting = core.clone();
     tauri::async_runtime::spawn(async move { connecting.connect().await });
@@ -214,6 +221,14 @@ pub fn run() {
             people::cancel_voice_note,
             people::send_voice_note,
             people::mark_heard,
+            #[cfg(target_os = "android")]
+            player::player_play,
+            #[cfg(target_os = "android")]
+            player::player_control,
+            #[cfg(target_os = "android")]
+            player::player_state,
+            #[cfg(target_os = "android")]
+            player::player_video,
         ])
         .build(context)
         .expect("не удалось запустить TgDisco")

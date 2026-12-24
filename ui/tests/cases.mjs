@@ -76,6 +76,33 @@ export default {
     assert.equal((await page.called("edit_message"))[0].content, "исправлено");
   },
 
+  "плеер Android: звук вне страницы, видео в своём окне": async (page, assert) => {
+    await page.open("?phone");
+    await page.click(".rail-item:not(.home)");
+    // На телефоне сервер открывается списком каналов, а не последним чатом.
+    await page.click(".channel");
+    await page.until(`document.querySelectorAll(".message").length > 5`, "история чата");
+    assert.equal(await page.run(`document.querySelectorAll(".sound audio").length`), 0);
+    await page.click(".sound.voice .round-button");
+    await page.until(`!!document.querySelector(".player-strip")`, "полоска проигрывателя");
+    const [{ tracks }] = await page.called("player_play");
+    assert.deepEqual([tracks[0].key, tracks[0].unheard], ["voice", true]);
+    await page.until(`!!document.querySelector(".sound.voice [aria-label='Пауза']")`);
+    await page.until(`!document.querySelector(".sound.voice .unheard")`, "отметка снята");
+    await page.shot("player-android");
+    await page.click(".sound.voice .speed");
+    await page.click(".player-strip [aria-label='Пауза']");
+    await page.until(`!!document.querySelector(".sound.voice [aria-label='Слушать']")`);
+    await page.click(".player-strip [aria-label='Закрыть проигрыватель']");
+    await page.until(`!document.querySelector(".player-strip")`);
+    assert.deepEqual(await page.called("player_control"), [{ action: "speed", value: 1.5 }, { action: "toggle", value: 0 }, { action: "stop", value: 0 }]);
+    assert.equal((await page.called("media")).filter(({ key }) => key === "voice").length, 0, "страница файл не качает");
+    await page.run(`[...document.querySelectorAll(".picture")].find((e) => e.querySelector(".play")).click()`);
+    await page.until(`window.mock.calls.some(([n]) => n === "player_video")`);
+    assert.equal((await page.called("player_video"))[0].key, "clip");
+    assert.ok(!(await page.run(`!!document.querySelector(".viewer")`)));
+  },
+
   "голосовые: волна, прослушивание, запись и отмена": async (page, assert) => {
     await enter(page);
     assert.equal(await page.run(`document.querySelectorAll(".sound.voice .wave i").length`), 50);

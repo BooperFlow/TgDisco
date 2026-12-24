@@ -13,6 +13,7 @@ use web_sys::{KeyboardEvent, MouseEvent};
 use crate::api::{self, PickedFile};
 use crate::media::{RoundVideo, Sound, StickerView, clock};
 use crate::menus::MuteItems;
+use crate::player::{self, PlayerBar};
 use crate::state::{App, Dialog, History, OpenChat, Place, Screen, Target, app};
 use crate::stickers::StickerPanel;
 use crate::widgets::{Glyph, Icon, IconButton, Popover, UserAvatar};
@@ -27,6 +28,7 @@ pub fn Main() -> impl IntoView {
     let screen = Memo::new(move |_| app.screen.get());
     view! {
         <section class="main">
+            <PlayerBar />
             {move || match screen.get() {
                 Screen::Chat(chat) => view! { <Chat chat /> }.into_any(),
                 Screen::Stage => view! { <crate::stage::Stage /> }.into_any(),
@@ -570,9 +572,9 @@ fn Picture(attachment: Attachment, message: i32) -> impl IntoView {
         (Some(w), Some(h)) if w > 0 && h > 0 => {
             // Узкая высокая картинка должна влезть по высоте, не растягиваясь.
             let wide = w.min(420).min(340 * w / h).max(if video { 160 } else { 60 });
-            format!("aspect-ratio:{w}/{h};width:min({wide}px, 100%)")
+            format!("aspect-ratio:{w}/{h};width:{wide}px")
         }
-        _ if video => "aspect-ratio:16/9;width:min(320px, 100%)".into(),
+        _ if video => "aspect-ratio:16/9;width:320px".into(),
         _ => String::new(),
     };
     let url = RwSignal::new(None::<String>);
@@ -598,12 +600,16 @@ fn Picture(attachment: Attachment, message: i32) -> impl IntoView {
         None => file_size(attachment.size),
     });
     let name = attachment.name.clone();
+    let alt = if video { String::new() } else { name.clone() };
     view! {
-        <button class="picture" style=ratio on:click=move |_| {
+        <button class="picture" title=name style=ratio on:click=move |_| {
+            if video && player::native(app) {
+                return player::watch(app, message, &attachment);
+            }
             app.dialog.set(Some(Dialog::Viewer { id: message, attachment: attachment.clone() }));
         }>
             {move || match (url.get(), failed.get() && !video) {
-                (Some(url), _) => view! { <img src=url alt=name.clone() /> }.into_any(),
+                (Some(url), _) => view! { <img src=url alt=alt.clone() /> }.into_any(),
                 (None, true) => "Не удалось загрузить".into_any(),
                 (None, false) => ().into_any(),
             }}
@@ -874,6 +880,9 @@ fn Recorder(
     let sending = RwSignal::new(false);
     let sent = StoredValue::new(false);
     app.playing.set(None);
+    if app.player.with_untracked(|player| player.as_ref().is_some_and(|p| p.playing)) {
+        player::control(app, "pause", 0.0);
+    }
     spawn_local(async move {
         match api::call::<Value>("start_voice_note", json!({})).await {
             Ok(_) if open.try_get_untracked() == Some(true) => {
