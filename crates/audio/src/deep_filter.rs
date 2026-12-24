@@ -9,9 +9,9 @@ use std::f32::consts::FRAC_PI_2;
 use std::io::Cursor;
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use realfft::num_complex::Complex32;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use tract_onnx::prelude::*;
@@ -34,6 +34,11 @@ const CHANNELS: usize = 64;
 const HIDDEN: usize = CHANNELS * BANDS / 4;
 /// Скользящее среднее за секунду: exp(−10 мс / 1 с), округлённое, как при обучении.
 const ALPHA: f32 = 0.99;
+
+/// Работа над кадром в 10 мс, которую можно себе позволить: дальше страдают игра и батарея.
+/// Ноутбуку хватает 1,3 мс, большому ядру телефона — 0,8, маленькому — 2,7. В проверках соседние
+/// тесты занимают весь процессор.
+const ECONOMY: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 3 });
 
 type Plan = Arc<TypedSimplePlan<TypedModel>>;
 type State = TypedSimpleState<TypedModel, Plan>;
@@ -64,9 +69,13 @@ fn model() -> Option<&'static Model> {
 
 fn prepare() -> Option<Model> {
     let started = Instant::now();
-    match Model::load() {
-        Ok(model) => {
-            tracing::debug!("шумодав готов за {:?}", started.elapsed());
+    match Model::load().and_then(|model| Ok((model.speed()?, model))) {
+        Ok((speed, _)) if speed > ECONOMY => {
+            tracing::warn!("шумодаву нужно {speed:?} на кадр, это много: работает лёгкий");
+            None
+        }
+        Ok((speed, model)) => {
+            tracing::debug!("шумодав готов за {:?}, кадр за {speed:?}", started.elapsed());
             Some(model)
         }
         Err(error) => {
@@ -103,6 +112,32 @@ impl Model {
         )
         .context("третья часть сети")?;
         Ok(Self { encoder, gains, filter })
+    }
+
+    /// Сколько работы в одном кадре, где сеть считается целиком. Берётся самый быстрый из
+    /// многих: телефон успевает поднять частоту, а соседние программы не искажают ответ.
+    fn speed(&self) -> Result<Duration> {
+        let (mut encoder, mut gains, mut filter) = (
+            State::new(self.encoder.clone())?,
+            State::new(self.gains.clone())?,
+            State::new(self.filter.clone())?,
+        );
+        let mut best = Duration::MAX;
+        for _ in 0..50 {
+            let started = Instant::now();
+            let seen = encoder.run(tvec![
+                Tensor::zero::<f32>(&[1, 1, 1, BANDS])?.into(),
+                Tensor::zero::<f32>(&[1, 2, 1, FINE])?.into(),
+            ])?;
+            let [e0, e1, e2, e3, summary, details, _] = seen.as_slice() else {
+                bail!("сеть ответила не всё");
+            };
+            let (e0, e1, e2, e3) = (e0.clone(), e1.clone(), e2.clone(), e3.clone());
+            gains.run(tvec![summary.clone(), e3, e2, e1, e0])?;
+            filter.run(tvec![summary.clone(), details.clone()])?;
+            best = best.min(started.elapsed());
+        }
+        Ok(best)
     }
 }
 
