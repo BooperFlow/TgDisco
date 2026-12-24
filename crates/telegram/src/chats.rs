@@ -1,19 +1,21 @@
 use std::io::Cursor;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use grammers_client::media::Media;
+use grammers_client::media::{Attribute, Media};
 use grammers_client::message::{InputMessage, InputReactions};
 use grammers_client::peer::Peer;
 use grammers_session::types::{PeerId, PeerKind};
 use grammers_tl_types as tl;
 use tgd_shared::{
     Attachment, AttachmentKind, DirectChat, Entity, EntityKind, Message, Overview, Reaction,
-    ReplyPreview, Server, ServerChannels, TextChannel, User, VoiceChannel,
+    ReplyPreview, Server, ServerChannels, TextChannel, User, VoiceChannel, pack_waveform,
+    unpack_waveform,
 };
 use tl::enums::MessageEntity as E;
 
 use crate::directory::chat_id;
-use crate::media::message_key;
+use crate::media::{frame_key, message_key};
 use crate::{Telegram, dialog_id, markup, random_id, rooms};
 
 /// Тема «General» есть в каждом форуме; писать в неё надо как в группу без тем.
@@ -21,6 +23,8 @@ pub(crate) const GENERAL_TOPIC: i32 = 1;
 
 const DIALOG_LIMIT: usize = 300;
 const PAGE: i32 = 50;
+/// Под этим номером Telegram держит архив.
+const ARCHIVE: i32 = 1;
 
 impl Telegram {
     pub async fn overview(&self) -> Result<Overview> {
@@ -28,9 +32,12 @@ impl Telegram {
         let mut dialogs = self.client.iter_dialogs().limit(DIALOG_LIMIT);
         while let Some(dialog) = dialogs.next().await? {
             let card = self.directory.remember_peer(&dialog.peer);
-            let (unread, mentions) = match &dialog.raw {
-                tl::enums::Dialog::Dialog(raw) => (raw.unread_count, raw.unread_mentions_count),
-                _ => (0, 0),
+            let (unread, mentions, archived) = match &dialog.raw {
+                tl::enums::Dialog::Dialog(raw) => {
+                    self.rules.note(card.id, None, &raw.notify_settings);
+                    (raw.unread_count, raw.unread_mentions_count, raw.folder_id == Some(ARCHIVE))
+                }
+                _ => (0, 0, false),
             };
             match &dialog.peer {
                 Peer::User(user) if !user.is_self() && !user.deleted() => {
@@ -40,6 +47,8 @@ impl Telegram {
                         user: card,
                         unread,
                         last_message: last.map(|m| preview(&m)).unwrap_or_default(),
+                        muted: self.is_muted(dialog_id(dialog.peer.id()), None),
+                        archived,
                     });
                 }
                 Peer::Group(group) if !rooms::is_room_title(&card.name) => {
@@ -53,6 +62,8 @@ impl Telegram {
                             forum: facts.forum,
                             can_manage: facts.can_manage,
                             call_active: facts.call_active,
+                            muted: self.is_muted(dialog_id(dialog.peer.id()), None),
+                            archived,
                         });
                     }
                 }
@@ -84,6 +95,7 @@ impl Telegram {
                 unread: 0,
                 mentions: 0,
                 closed: false,
+                muted: self.is_muted(server_id, None),
             });
             return Ok(channels);
         };
@@ -102,6 +114,8 @@ impl Telegram {
                     participants: Vec::new(),
                 });
             } else if !topic.hidden {
+                self.rules.note(server_id, Some(topic.id), &topic.notify_settings);
+                self.rules.note_topic(server_id, topic.id, &topic.title);
                 channels.text.push(TextChannel {
                     server_id,
                     topic_id: Some(topic.id),
@@ -109,6 +123,7 @@ impl Telegram {
                     unread: topic.unread_count,
                     mentions: topic.unread_mentions_count,
                     closed: topic.closed,
+                    muted: self.is_muted(server_id, Some(topic.id)),
                 });
             }
         }
@@ -264,7 +279,54 @@ impl Telegram {
         self.send(chat, topic, reply_to, message).await
     }
 
-    async fn send(
+    /// `ogg` — Opus в контейнере Ogg, моно 48 кГц: иначе Telegram покажет файл, а не голосовое.
+    pub async fn send_voice(
+        &self,
+        chat: i64,
+        topic: Option<i32>,
+        reply_to: Option<i32>,
+        ogg: Vec<u8>,
+        seconds: u32,
+        levels: &[u8],
+    ) -> Result<Message> {
+        let size = ogg.len();
+        let uploaded =
+            self.client.upload_stream(&mut Cursor::new(ogg), size, "voice.ogg".into()).await?;
+        let message = InputMessage::new().mime_type("audio/ogg").document(uploaded).attribute(
+            Attribute::Voice {
+                duration: Duration::from_secs(seconds.into()),
+                waveform: Some(pack_waveform(levels)),
+            },
+        );
+        self.send(chat, topic, reply_to, message).await
+    }
+
+    /// Отмечает голосовое или видеосообщение прослушанным.
+    pub async fn mark_heard(&self, chat: i64, id: i32) -> Result<()> {
+        let peer = self.peer(chat).await?;
+        if peer.id.kind() == PeerKind::Channel {
+            let request =
+                tl::functions::channels::ReadMessageContents { channel: peer.into(), id: vec![id] };
+            self.client.invoke(&request).await?;
+        } else {
+            let request = tl::functions::messages::ReadMessageContents { id: vec![id] };
+            self.client.invoke(&request).await?;
+        }
+        Ok(())
+    }
+
+    /// Убирает чат в архив Telegram или достаёт из него.
+    pub async fn set_archived(&self, chat: i64, archived: bool) -> Result<()> {
+        let folder = tl::types::InputFolderPeer {
+            peer: self.input_peer(chat).await?,
+            folder_id: if archived { ARCHIVE } else { 0 },
+        };
+        let request = tl::functions::folders::EditPeerFolders { folder_peers: vec![folder.into()] };
+        self.client.invoke(&request).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn send(
         &self,
         chat: i64,
         topic: Option<i32>,
@@ -565,6 +627,8 @@ impl Telegram {
                 date: 0,
                 edited: false,
                 outgoing: false,
+                mentioned: false,
+                silent: false,
                 reply_to: None,
                 attachment: None,
                 reactions: Vec::new(),
@@ -584,12 +648,17 @@ impl Telegram {
                     date: m.date.into(),
                     edited: m.edit_date.is_some() && !m.edit_hide,
                     outgoing: m.out,
+                    mentioned: m.mentioned,
+                    silent: m.silent,
                     reply_to: reply_id.map(|id| ReplyPreview {
                         id,
                         author: String::new(),
                         text: String::new(),
                     }),
-                    attachment: m.media.clone().and_then(|media| attachment(media, chat_id, m.id)),
+                    attachment: m
+                        .media
+                        .clone()
+                        .and_then(|media| attachment(media, chat_id, m.id, m.media_unread)),
                     reactions: m.reactions.as_ref().map(reactions).unwrap_or_default(),
                     service: false,
                 }
@@ -611,6 +680,8 @@ impl Telegram {
                     date: m.date.into(),
                     edited: false,
                     outgoing: m.out,
+                    mentioned: false,
+                    silent: true,
                     reply_to: None,
                     attachment: None,
                     reactions: Vec::new(),
@@ -728,7 +799,8 @@ fn fill_reply_previews(messages: &mut [Message]) {
     }
 }
 
-fn preview(message: &Message) -> String {
+/// Одна строка о сообщении — для списка диалогов и уведомлений.
+pub fn preview(message: &Message) -> String {
     let text = if !message.text.is_empty() {
         message.text.as_str()
     } else {
@@ -736,6 +808,8 @@ fn preview(message: &Message) -> String {
             Some(AttachmentKind::Photo) => "Фото",
             Some(AttachmentKind::Video) => "Видео",
             Some(AttachmentKind::Audio) => "Аудио",
+            Some(AttachmentKind::Voice) => "Голосовое сообщение",
+            Some(AttachmentKind::Round) => "Видеосообщение",
             Some(AttachmentKind::Sticker) => "Стикер",
             Some(AttachmentKind::File) => "Файл",
             None => "Сообщение",
@@ -767,57 +841,115 @@ fn convert_entity(entity: &E) -> Option<Entity> {
     })
 }
 
-fn attachment(media: tl::enums::MessageMedia, chat: i64, id: i32) -> Option<Attachment> {
-    let key = message_key(chat, id);
+fn attachment(
+    media: tl::enums::MessageMedia,
+    chat: i64,
+    id: i32,
+    unheard: bool,
+) -> Option<Attachment> {
     let photo_size = photo_size(&media);
+    let sound = SoundFacts::of(&media);
     let media = Media::from_raw(media)?;
-    let size = media.size().unwrap_or(0) as u64;
-    Some(match &media {
-        Media::Photo(_) => Attachment {
-            kind: AttachmentKind::Photo,
-            name: format!("photo_{id}.jpg"),
-            mime: "image/jpeg".into(),
-            size,
-            width: photo_size.map(|s| s.0),
-            height: photo_size.map(|s| s.1),
-            key,
-        },
+    let mut attachment = Attachment {
+        kind: AttachmentKind::File,
+        name: String::new(),
+        mime: "application/octet-stream".into(),
+        size: media.size().unwrap_or(0) as u64,
+        width: None,
+        height: None,
+        duration: sound.duration,
+        waveform: sound.waveform,
+        unheard: false,
+        preview: None,
+        key: message_key(chat, id),
+    };
+    match &media {
+        Media::Photo(_) => {
+            attachment.kind = AttachmentKind::Photo;
+            attachment.name = format!("photo_{id}.jpg");
+            attachment.mime = "image/jpeg".into();
+            attachment.width = photo_size.map(|s| s.0);
+            attachment.height = photo_size.map(|s| s.1);
+        }
         Media::Document(document) => {
-            let mime = document.mime_type().unwrap_or("application/octet-stream").to_owned();
-            let kind = match mime.split('/').next() {
+            if let Some(mime) = document.mime_type() {
+                attachment.mime = mime.to_owned();
+            }
+            attachment.kind = match attachment.mime.split('/').next() {
+                _ if sound.voice => AttachmentKind::Voice,
+                _ if sound.round => AttachmentKind::Round,
                 Some("video") => AttachmentKind::Video,
                 Some("audio") => AttachmentKind::Audio,
                 Some("image") => AttachmentKind::Photo,
                 _ => AttachmentKind::File,
             };
-            let extension = mime_guess::get_mime_extensions_str(&mime)
+            attachment.unheard = unheard && (sound.voice || sound.round);
+            if matches!(attachment.kind, AttachmentKind::Video | AttachmentKind::Round)
+                && let Some(tl::enums::Document::Document(raw)) = &document.raw.document
+                && crate::stickers::preview_size(raw, 480).is_some()
+            {
+                attachment.preview = Some(frame_key(chat, id));
+            }
+            let extension = mime_guess::get_mime_extensions_str(&attachment.mime)
                 .and_then(|list| list.first())
                 .unwrap_or(&"bin");
+            attachment.name = match (sound.title, document.name()) {
+                (Some(title), _) if attachment.kind == AttachmentKind::Audio => title,
+                (_, Some(name)) if !name.is_empty() => name.into(),
+                _ => format!("file_{id}.{extension}"),
+            };
             let resolution = document.resolution();
-            Attachment {
-                kind,
-                name: match document.name() {
-                    Some(name) if !name.is_empty() => name.into(),
-                    _ => format!("file_{id}.{extension}"),
-                },
-                mime,
-                size,
-                width: resolution.map(|r| r.0),
-                height: resolution.map(|r| r.1),
-                key,
+            attachment.width = resolution.map(|r| r.0);
+            attachment.height = resolution.map(|r| r.1);
+        }
+        Media::Sticker(sticker) => {
+            attachment.kind = AttachmentKind::Sticker;
+            attachment.name = sticker.emoji().to_owned();
+            attachment.mime = sticker.document.mime_type().unwrap_or("image/webp").into();
+            attachment.width = Some(180);
+            attachment.height = Some(180);
+        }
+        _ => return None,
+    }
+    Some(attachment)
+}
+
+/// Что Telegram знает о звуке: голосовое ли это, сколько длится и как выглядит.
+#[derive(Default)]
+struct SoundFacts {
+    voice: bool,
+    round: bool,
+    duration: Option<u32>,
+    waveform: Vec<u8>,
+    title: Option<String>,
+}
+
+impl SoundFacts {
+    fn of(media: &tl::enums::MessageMedia) -> Self {
+        let mut facts = Self::default();
+        let tl::enums::MessageMedia::Document(media) = media else { return facts };
+        let Some(tl::enums::Document::Document(document)) = &media.document else { return facts };
+        for attribute in &document.attributes {
+            match attribute {
+                tl::enums::DocumentAttribute::Audio(audio) => {
+                    facts.voice = audio.voice;
+                    facts.duration = audio.duration.try_into().ok();
+                    facts.waveform =
+                        audio.waveform.as_deref().map(unpack_waveform).unwrap_or_default();
+                    let parts = [audio.performer.as_deref(), audio.title.as_deref()];
+                    let title: Vec<&str> =
+                        parts.into_iter().flatten().filter(|part| !part.is_empty()).collect();
+                    facts.title = (!title.is_empty()).then(|| title.join(" — "));
+                }
+                tl::enums::DocumentAttribute::Video(video) => {
+                    facts.round = video.round_message;
+                    facts.duration = Some(video.duration.round() as u32);
+                }
+                _ => {}
             }
         }
-        Media::Sticker(sticker) => Attachment {
-            kind: AttachmentKind::Sticker,
-            name: sticker.emoji().to_owned(),
-            mime: sticker.document.mime_type().unwrap_or("image/webp").into(),
-            size,
-            width: Some(160),
-            height: Some(160),
-            key,
-        },
-        _ => return None,
-    })
+        facts
+    }
 }
 
 /// Размер самого большого варианта фото: зная его, лента не прыгает при загрузке.

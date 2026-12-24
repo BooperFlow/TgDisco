@@ -1,72 +1,16 @@
-//! Левая часть окна: серверы, каналы и панель голоса.
+//! Каналы сервера, личные диалоги и панель голоса.
 
 use leptos::prelude::*;
-use serde_json::{Value, json};
+use serde_json::json;
 use tgd_shared::{
-    AudioDevice, DirectChat, NoiseSuppression, Preset, Server, TextChannel, UpdateState,
-    VoiceChannel, VoiceStatus,
+    AudioDevice, DirectChat, NoiseSuppression, Preset, TextChannel, UpdateState, VoiceChannel,
+    VoiceStatus,
 };
 
-use crate::state::{Dialog, OpenChat, Place, Screen, Tab, app};
+use crate::state::{Action, Dialog, OpenChat, Place, Screen, Tab, Target, app};
 use crate::widgets::{
     Avatar, Badge, Glyph, Icon, IconButton, Popover, Slider, UserAvatar, percent,
 };
-
-#[component]
-pub fn Rail() -> impl IntoView {
-    let app = app();
-    let unread =
-        Memo::new(move |_| app.overview.with(|o| o.directs.iter().map(|d| d.unread).sum::<i32>()));
-    view! {
-        <nav class="rail" aria-label="Серверы">
-            <button
-                class="rail-item home"
-                class:selected=move || app.place.get() == Place::Home
-                title="Личные сообщения"
-                on:click=move |_| app.go(Place::Home)
-            >
-                <Glyph icon=Icon::Chat />
-                {move || view! { <Badge count=unread.get() /> }}
-            </button>
-            <hr />
-            <For
-                each=move || app.overview.get().servers
-                key=|s| (s.id, s.title.clone(), s.unread > 0, s.mentions, s.avatar.clone(), s.call_active)
-                let:server
-            >
-                <ServerButton server />
-            </For>
-            <button
-                class="rail-item add"
-                title="Добавить сервер"
-                on:click=move |_| app.dialog.set(Some(Dialog::AddServer))
-            >
-                <Glyph icon=Icon::Plus />
-            </button>
-        </nav>
-    }
-}
-
-#[component]
-fn ServerButton(server: Server) -> impl IntoView {
-    let app = app();
-    let place = Place::Server(server.id);
-    view! {
-        <button
-            class="rail-item"
-            class:selected=move || app.place.get() == place
-            class:unread={server.unread > 0}
-            title=server.title.clone()
-            on:click=move |_| app.go(place)
-        >
-            <Avatar id=server.id name=server.title.clone() key=server.avatar.clone() />
-            <Badge count=server.mentions />
-            {server.call_active.then(|| view! {
-                <span class="live-mark" title="Идёт голосовой чат"><Glyph icon=Icon::Speaker /></span>
-            })}
-        </button>
-    }
-}
 
 #[component]
 pub fn Sidebar() -> impl IntoView {
@@ -76,6 +20,7 @@ pub fn Sidebar() -> impl IntoView {
             <div class="sidebar-scroll">
                 {move || match app.place.get() {
                     Place::Home => view! { <Directs /> }.into_any(),
+                    Place::Archive => view! { <ArchiveList /> }.into_any(),
                     Place::Server(id) => view! { <Channels id /> }.into_any(),
                 }}
             </div>
@@ -94,12 +39,65 @@ fn Directs() -> impl IntoView {
         <header class="side-title"><strong>"Личные сообщения"</strong></header>
         <Show when=move || !app.loaded.get()><div class="spinner"></div></Show>
         <For
-            each=move || app.overview.get().directs
-            key=|d| (d.id, d.unread, d.user.online, d.last_message.clone(), d.user.avatar.clone())
+            each=move || {
+                let mut directs = app.overview.get().directs;
+                directs.retain(|d| !d.archived);
+                directs
+            }
+            key=direct_key
             let:direct
         >
             <DirectRow direct />
         </For>
+    }
+}
+
+type DirectKey = (i64, i32, bool, String, Option<String>, bool);
+
+fn direct_key(d: &DirectChat) -> DirectKey {
+    (d.id, d.unread, d.user.online, d.last_message.clone(), d.user.avatar.clone(), d.muted)
+}
+
+/// Архив Telegram: здесь то же, что и на остальных устройствах.
+#[component]
+fn ArchiveList() -> impl IntoView {
+    let app = app();
+    let servers = move || {
+        let mut servers = app.overview.get().servers;
+        servers.retain(|s| s.archived);
+        servers
+    };
+    let directs = move || {
+        let mut directs = app.overview.get().directs;
+        directs.retain(|d| d.archived);
+        directs
+    };
+    view! {
+        <header class="side-title"><strong>"Архив"</strong></header>
+        <Show when=move || !servers().is_empty()><h2>"Серверы"</h2></Show>
+        <For each=servers key=|s| (s.id, s.title.clone(), s.unread, s.avatar.clone()) let:server>
+            {
+                let id = server.id;
+                view! {
+                    <button
+                        class="direct"
+                        on:click=move |_| app.go(Place::Server(id))
+                        on:contextmenu=move |event| app.show_menu(&event, Target::Server(id))
+                    >
+                        <Avatar id name=server.title.clone() key=server.avatar />
+                        <span class="direct-text"><span>{server.title}</span></span>
+                        <Badge count=server.unread />
+                    </button>
+                }
+            }
+        </For>
+        <Show when=move || !directs().is_empty()><h2>"Личные сообщения"</h2></Show>
+        <For each=directs key=direct_key let:direct>
+            <DirectRow direct />
+        </For>
+        <Show when=move || servers().is_empty() && directs().is_empty()>
+            <p class="hint">"Архив пуст. Убрать сюда чат можно правым кликом или долгим нажатием."</p>
+        </Show>
     }
 }
 
@@ -112,6 +110,8 @@ fn DirectRow(direct: DirectChat) -> impl IntoView {
         <button
             class="direct"
             class:selected=move || matches!(app.screen.get(), Screen::Chat(chat) if chat.chat_id == id)
+            class:muted=direct.muted
+            on:contextmenu=move |event| app.show_menu(&event, Target::Direct(id))
             on:click=move |_| app.open(OpenChat {
                 chat_id: id,
                 topic_id: None,
@@ -127,6 +127,7 @@ fn DirectRow(direct: DirectChat) -> impl IntoView {
                 <span>{direct.user.name}</span>
                 <small>{direct.last_message}</small>
             </span>
+            {direct.muted.then(|| view! { <Glyph icon=Icon::BellOff /> })}
             <Badge count=direct.unread />
         </button>
     }
@@ -142,11 +143,21 @@ fn Channels(id: i64) -> impl IntoView {
     let forum = Memo::new(move |_| server.with(|s| s.as_ref().is_some_and(|s| s.forum)));
     view! {
         <header class="side-title menu-anchor">
-            <button class="server-menu" on:click=move |_| menu.update(|open| *open = !*open)>
+            <button
+                class="server-menu"
+                on:click=move |_| menu.update(|open| *open = !*open)
+                on:contextmenu=move |event| app.show_menu(&event, Target::Server(id))
+            >
                 <strong>{move || server.get().map(|s| s.title)}</strong>
                 <Glyph icon=Icon::Chevron />
             </button>
             <Popover open=menu class="menu">
+                <button on:click=move |_| {
+                    menu.set(false);
+                    app.dialog.set(Some(Dialog::Group(id)));
+                }>
+                    <Glyph icon=Icon::Settings /> "Настройки группы"
+                </button>
                 <button on:click=move |_| {
                     menu.set(false);
                     app.fetch("invite_link", json!({ "chatId": id }), move |link: String| app.copy(link));
@@ -163,10 +174,9 @@ fn Channels(id: i64) -> impl IntoView {
                 </Show>
                 <button class="danger" on:click=move |_| {
                     menu.set(false);
-                    app.fetch("leave_server", json!({ "serverId": id }), move |_: Value| {
-                        app.go(Place::Home);
-                        app.reload();
-                    });
+                    let title = server.with_untracked(|s| s.as_ref().map(|s| s.title.clone()));
+                    let title = title.unwrap_or_default();
+                    app.dialog.set(Some(Dialog::Confirm(Action::Leave { id, title })));
                 }>
                     <Glyph icon=Icon::Leave /> "Выйти с сервера"
                 </button>
@@ -177,7 +187,7 @@ fn Channels(id: i64) -> impl IntoView {
             <h2>"Текстовые каналы"</h2>
             <For
                 each=move || app.channels.get().map(|c| c.text).unwrap_or_default()
-                key=|c| (c.topic_id, c.name.clone(), c.unread, c.closed)
+                key=|c| (c.topic_id, c.name.clone(), c.unread, c.mentions, c.closed, c.muted)
                 let:channel
             >
                 <TextRow channel />
@@ -207,7 +217,8 @@ fn TextRow(channel: TextChannel) -> impl IntoView {
     view! {
         <button
             class="channel"
-            class:unread=channel.unread != 0
+            class:unread={channel.unread != 0 && !channel.muted}
+            class:muted=channel.muted
             class:selected=move || {
                 matches!(app.screen.get(), Screen::Chat(chat) if chat.same(server_id, topic_id))
             }
@@ -215,7 +226,8 @@ fn TextRow(channel: TextChannel) -> impl IntoView {
         >
             <span class="hash">"#"</span>
             <span class="channel-name">{channel.name}</span>
-            <Badge count=channel.unread />
+            {channel.muted.then(|| view! { <Glyph icon=Icon::BellOff /> })}
+            <Badge count=if channel.muted { channel.mentions } else { channel.unread } />
         </button>
     }
 }
@@ -262,12 +274,16 @@ fn VoiceRow(channel: VoiceChannel) -> impl IntoView {
                     let (user, muted, live) = person;
                     let id = user.id;
                     view! {
-                        <div class="voice-person" class:speaking=move || mine.get() && app.speaking.with(|s| s.contains(&id))>
+                        <button
+                            class="voice-person"
+                            class:speaking=move || mine.get() && app.speaking.with(|s| s.contains(&id))
+                            on:click=move |_| app.dialog.set(Some(Dialog::Profile(id)))
+                        >
                             <UserAvatar user=user.clone() />
                             <span>{user.name}</span>
                             {live.then(|| view! { <span class="on-air">"в эфире"</span> })}
                             {muted.then(|| view! { <Glyph icon=Icon::MicOff /> })}
-                        </div>
+                        </button>
                     }
                 }
             </For>
@@ -374,26 +390,41 @@ fn VoiceBar() -> impl IntoView {
     }
 }
 
-/// Своя карточка с микрофоном и наушниками. Стрелки рядом с ними меняют устройства в два клика.
+/// Своя карточка: микрофон, наушники и одно окошко со всем звуком.
 #[component]
 fn UserBar() -> impl IntoView {
     let app = app();
-    let (inputs, outputs) = (RwSignal::new(false), RwSignal::new(false));
+    let sound = RwSignal::new(false);
     let muted = Memo::new(move |_| app.voice.with(|v| v.muted));
     let deafened = Memo::new(move |_| app.voice.with(|v| v.deafened));
     let me = Memo::new(move |_| app.me());
+    let open_sound = move || {
+        app.load_devices();
+        sound.set(true);
+    };
+    // Правый клик по микрофону или наушникам ведёт туда же, куда и стрелка.
+    let right_click = move |event: web_sys::MouseEvent| {
+        event.prevent_default();
+        open_sound();
+    };
     view! {
-        <div class="user-bar">
+        <div class="user-bar menu-anchor">
             {move || me.get().map(|user| {
                 let id = user.id;
                 view! {
-                    <span class="with-status online" class:speaking=move || app.speaking.with(|s| s.contains(&id))>
-                        <UserAvatar user=user.clone() />
-                    </span>
-                    <span class="user-name">{user.name}</span>
+                    <button
+                        class="user-card"
+                        title="Мой аккаунт"
+                        on:click=move |_| app.dialog.set(Some(Dialog::Settings(Tab::Account)))
+                    >
+                        <span class="with-status online" class:speaking=move || app.speaking.with(|s| s.contains(&id))>
+                            <UserAvatar user=user.clone() />
+                        </span>
+                        <span class="user-name">{user.name}</span>
+                    </button>
                 }
             })}
-            <div class="split menu-anchor">
+            <div class="split" on:contextmenu=right_click>
                 <IconButton
                     icon=Signal::derive(move || if muted.get() { Icon::MicOff } else { Icon::Mic })
                     label=Signal::derive(move || {
@@ -403,15 +434,6 @@ fn UserBar() -> impl IntoView {
                     class="off"
                     on_press=move || app.act("set_muted", json!({ "muted": !muted.get_untracked() }))
                 />
-                <button class="split-arrow" title="Микрофон и шумодав" on:click=move |_| {
-                    app.load_devices();
-                    inputs.set(true);
-                }><Glyph icon=Icon::Chevron /></button>
-                <Popover open=inputs class="quick">
-                    <QuickInput />
-                </Popover>
-            </div>
-            <div class="split menu-anchor">
                 <IconButton
                     icon=Signal::derive(move || if deafened.get() { Icon::HeadphonesOff } else { Icon::Headphones })
                     label=Signal::derive(move || {
@@ -421,98 +443,108 @@ fn UserBar() -> impl IntoView {
                     class="off"
                     on_press=move || app.act("set_deafened", json!({ "deafened": !deafened.get_untracked() }))
                 />
-                <button class="split-arrow" title="Куда выводить звук" on:click=move |_| {
-                    app.load_devices();
-                    outputs.set(true);
-                }><Glyph icon=Icon::Chevron /></button>
-                <Popover open=outputs class="quick">
-                    <QuickOutput />
-                </Popover>
+                <button class="split-arrow" title="Микрофон и динамики" on:click=move |_| open_sound()>
+                    <Glyph icon=Icon::Chevron />
+                </button>
             </div>
             <IconButton
                 icon=Icon::Settings
                 label="Настройки"
-                on_press=move || app.dialog.set(Some(Dialog::Settings(Tab::Voice)))
+                on_press=move || app.dialog.set(Some(Dialog::Settings(Tab::Account)))
             />
+            <Popover open=sound class="quick">
+                <Microphone />
+                <Speakers />
+                <h3>"Шумодав"</h3>
+                <NoiseChoice />
+                <h3>"Пресет голоса"</h3>
+                <PresetChips />
+                <button class="link" on:click=move |_| {
+                    sound.set(false);
+                    app.dialog.set(Some(Dialog::Settings(Tab::Voice)));
+                }>"Проверить микрофон и настроить точнее"</button>
+            </Popover>
         </div>
     }
 }
 
-/// Список устройств радиокнопками. `None` — «как в системе».
+/// Выпадающий список устройств. Первый пункт — «как в системе».
 #[component]
-pub fn DeviceList(
+fn DeviceSelect(
+    icon: Icon,
+    label: &'static str,
     #[prop(into)] devices: Signal<Vec<AudioDevice>>,
     #[prop(into)] chosen: Signal<Option<String>>,
     on_choose: impl Fn(Option<String>) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
-    let options = move || {
-        let devices = devices.get();
-        let default = devices.iter().find(|d| d.is_default).map(|d| d.name.clone());
-        let system = match default {
-            Some(name) => format!("Как в системе — {name}"),
-            None => "Как в системе".into(),
-        };
-        let mut options = vec![(None, system)];
-        options.extend(devices.into_iter().map(|d| (Some(d.id), d.name)));
-        // Выбранное, но отключённое устройство не должно молча исчезнуть.
-        if let Some(id) = chosen.get()
-            && options.iter().all(|(known, _)| known.as_ref() != Some(&id))
-        {
-            options.push((Some(id), "Выбранное устройство отключено".into()));
-        }
-        options
-    };
+    let options = Memo::new(move |_| device_options(&devices.get(), chosen.get().as_deref()));
     view! {
-        <div class="devices" role="radiogroup">
-            <For each=options key=Clone::clone let:option>
-                {
-                    let (id, name) = option;
-                    let choice = id.clone();
-                    let current = id.clone();
-                    let selected = Signal::derive(move || chosen.get() == current);
-                    view! {
-                        <button
-                            role="radio"
-                            class:selected=move || selected.get()
-                            aria-checked=move || selected.get().to_string()
-                            on:click=move |_| on_choose(choice.clone())
-                        >{name}</button>
-                    }
+        <label class="device">
+            <Glyph icon />
+            <span class="device-label">{label}</span>
+            <select
+                prop:value=move || {
+                    // Список меняется вместе с выбором, поэтому следим за обоими.
+                    options.track();
+                    chosen.get().unwrap_or_default()
                 }
-            </For>
-        </div>
+                on:change=move |event| {
+                    let id = event_target_value(&event);
+                    on_choose((!id.is_empty()).then_some(id));
+                }
+            >
+                {move || options.get().into_iter().map(|(id, name)| {
+                    let selected = chosen.get_untracked().unwrap_or_default() == id;
+                    view! { <option value=id selected=selected>{name}</option> }
+                }).collect_view()}
+            </select>
+        </label>
     }
 }
 
+fn device_options(devices: &[AudioDevice], chosen: Option<&str>) -> Vec<(String, String)> {
+    let system = match devices.iter().find(|d| d.is_default) {
+        Some(device) => format!("Как в системе ({})", device.name),
+        None => "Как в системе".into(),
+    };
+    let mut options = vec![(String::new(), system)];
+    options.extend(devices.iter().map(|d| (d.id.clone(), d.name.clone())));
+    // Выбранное, но отключённое устройство не должно молча исчезнуть.
+    if let Some(id) = chosen
+        && devices.iter().all(|d| d.id != id)
+    {
+        options.push((id.into(), "Выбранное устройство отключено".into()));
+    }
+    options
+}
+
 #[component]
-fn QuickInput() -> impl IntoView {
+pub fn Microphone() -> impl IntoView {
     let app = app();
     view! {
-        <h3>"Микрофон"</h3>
-        <DeviceList
+        <DeviceSelect
+            icon=Icon::Mic
+            label="Микрофон"
             devices=Signal::derive(move || app.devices.get().inputs)
             chosen=Signal::derive(move || app.settings.with(|s| s.audio.input.clone()))
             on_choose=move |id| app.change(|s| s.audio.input = id)
         />
-        <h3>"Шумодав"</h3>
-        <NoiseChoice />
-        <h3>"Пресет"</h3>
-        <PresetChips />
     }
 }
 
 #[component]
-fn QuickOutput() -> impl IntoView {
+pub fn Speakers() -> impl IntoView {
     let app = app();
     view! {
-        <h3>"Наушники и колонки"</h3>
-        <DeviceList
+        <DeviceSelect
+            icon=Icon::Headphones
+            label="Динамики"
             devices=Signal::derive(move || app.devices.get().outputs)
             chosen=Signal::derive(move || app.settings.with(|s| s.audio.output.clone()))
             on_choose=move |id| app.change(|s| s.audio.output = id)
         />
         <Slider
-            label="Общая громкость"
+            label="Громкость"
             value=Signal::derive(move || app.settings.with(|s| s.audio.output_volume))
             min=0.0
             max=2.0
@@ -569,5 +601,22 @@ pub fn PresetChips() -> impl IntoView {
                 }
             </For>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unplugged_choice_stays_visible() {
+        let device =
+            |id: &str, is_default| AudioDevice { id: id.into(), name: id.into(), is_default };
+        let list = [device("usb", true), device("hp", false)];
+        let names = |chosen| {
+            device_options(&list, chosen).into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(Some("hp")), ["Как в системе (usb)", "usb", "hp"]);
+        assert_eq!(names(Some("bt")).last().unwrap(), "Выбранное устройство отключено");
     }
 }

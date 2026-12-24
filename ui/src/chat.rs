@@ -11,7 +11,10 @@ use wasm_bindgen::JsCast;
 use web_sys::{KeyboardEvent, MouseEvent};
 
 use crate::api::{self, PickedFile};
-use crate::state::{App, Dialog, History, OpenChat, Place, Screen, app};
+use crate::media::{RoundVideo, Sound, StickerView, clock};
+use crate::menus::MuteItems;
+use crate::state::{App, Dialog, History, OpenChat, Place, Screen, Target, app};
+use crate::stickers::StickerPanel;
 use crate::widgets::{Glyph, Icon, IconButton, Popover, UserAvatar};
 
 const QUICK_REACTIONS: [&str; 8] = ["👍", "❤", "🔥", "😁", "😢", "🎉", "🤔", "👎"];
@@ -41,6 +44,7 @@ fn Empty() -> impl IntoView {
             "Серверов пока нет. Создайте первый кнопкой «+» слева или вступите по ссылке."
         }
         Place::Home => "Выберите собеседника или сервер.",
+        Place::Archive => "Выберите чат из архива.",
         Place::Server(_) => "Выберите канал.",
     };
     view! { <p class="empty">{text}</p> }
@@ -104,6 +108,17 @@ fn time(seconds: i64) -> String {
     format!("{:02}:{:02}", date.get_hours(), date.get_minutes())
 }
 
+/// Когда это было: «сегодня в 12:30», «вчера в 09:05», «5 декабря 2026 в 18:00».
+pub fn moment(seconds: i64) -> String {
+    let now = js_sys::Date::now() as i64 / 1000;
+    let day = match day(seconds) {
+        date if date == self::day(now) => "сегодня".into(),
+        date if date == self::day(now - 24 * 3600) => "вчера".into(),
+        date => date,
+    };
+    format!("{day} в {}", time(seconds))
+}
+
 #[derive(Clone, Copy)]
 struct Draft {
     text: RwSignal<String>,
@@ -122,15 +137,45 @@ fn Chat(chat: OpenChat) -> impl IntoView {
         input: NodeRef::new(),
     };
     let show_members = RwSignal::new(true);
-    let direct = chat.direct;
-    let dropped = chat.clone();
+    let (id, topic, direct) = (chat.chat_id, chat.topic_id, chat.direct);
+    let (dropped, bell_of) = (chat.clone(), chat.clone());
+    let bell = RwSignal::new(false);
+    let muted = Memo::new(move |_| app.is_muted(&bell_of));
+    let known = move |o: &tgd_shared::Overview| {
+        o.directs.iter().find(|d| d.id == id).map(|d| d.user.clone())
+    };
+    let person = app.overview.with_untracked(known);
+    let online =
+        Memo::new(move |_| app.overview.with(|o| known(o).is_some_and(|user| user.online)));
     view! {
         <header class="main-title">
             <BackButton />
-            <span class="hash">{if direct { "@" } else { "#" }}</span>
-            <strong>{chat.title.clone()}</strong>
+            <button class="chat-title" title=if direct { "Профиль" } else { "Настройки группы" } on:click=move |_| {
+                app.dialog.set(Some(if direct { Dialog::Profile(id) } else { Dialog::Group(id) }));
+            }>
+                {direct.then(|| person.clone().map(|user| view! { <UserAvatar user /> }))}
+                {(!direct).then(|| view! { <span class="hash">"#"</span> })}
+                <span class="chat-name">
+                    <strong>{chat.title.clone()}</strong>
+                    <Show when=move || direct && online.get()><small class="accent">"в сети"</small></Show>
+                </span>
+            </button>
             <span class="spacer"></span>
             <PluginPanels />
+            <span class="menu-anchor">
+                <IconButton
+                    icon=Signal::derive(move || if muted.get() { Icon::BellOff } else { Icon::Bell })
+                    label="Уведомления"
+                    on_press=move || bell.set(true)
+                />
+                <Popover open=bell class="menu to-left">
+                    {move || view! {
+                        <div on:click=move |_| bell.set(false)>
+                            <MuteItems chat=id topic muted=muted.get() />
+                        </div>
+                    }}
+                </Popover>
+            </span>
             {(!direct).then(|| view! {
                 <IconButton
                     icon=Icon::Users
@@ -213,11 +258,25 @@ fn Members() -> impl IntoView {
             <Show when=move || !group(online).is_empty()>
                 <h2>{title} " — " {move || group(online).len()}</h2>
                 <For each=move || group(online) key=|user: &User| user.id let:user>
-                    <div class="member" class:offline=!online title=user.username.clone().map(|n| format!("@{n}"))>
-                        <span class="with-status" class:online=online><UserAvatar user=user.clone() /></span>
-                        <span>{user.name}</span>
-                        {user.bot.then(|| view! { <small class="tag">"бот"</small> })}
-                    </div>
+                    {
+                        let (id, menu) = (user.id, user.clone());
+                        view! {
+                            <button
+                                class="member"
+                                class:offline=!online
+                                title=user.username.clone().map(|n| format!("@{n}"))
+                                on:click=move |_| app.dialog.set(Some(Dialog::Profile(id)))
+                                on:contextmenu=move |event| {
+                                    let group = app.current_chat().map(|chat| chat.chat_id);
+                                    app.show_menu(&event, Target::Person { user: menu.clone(), group });
+                                }
+                            >
+                                <span class="with-status" class:online=online><UserAvatar user=user.clone() /></span>
+                                <span>{user.name}</span>
+                                {user.bot.then(|| view! { <small class="tag">"бот"</small> })}
+                            </button>
+                        }
+                    }
                 </For>
             </Show>
         }
@@ -308,32 +367,61 @@ fn MessageRow(row: Row, draft: Draft) -> impl IntoView {
     };
     let picker = RwSignal::new(false);
     let (to_reply, to_edit) = (message.clone(), message.clone());
-    let big = is_big_emoji(&message.text);
+    let big = is_big_emoji(&message.text) && message.attachment.is_none();
+    let kind = message.attachment.as_ref().map(|a| a.kind);
+    // Стикерам, кружкам и крупным эмодзи рамка только мешает.
+    let bare = (big || matches!(kind, Some(AttachmentKind::Sticker | AttachmentKind::Round)))
+        && message.reply_to.is_none();
+    let author = message.author.clone();
+    let author_id = author.id;
+    let profile = move |_: MouseEvent| {
+        // У групп и каналов, которые пишут от своего имени, профиля нет.
+        if author_id > 0 {
+            app.dialog.set(Some(Dialog::Profile(author_id)));
+        }
+    };
+    let menu = author.clone();
+    let person_menu = move |event: MouseEvent| {
+        if author_id > 0 {
+            let group = Some(chat_id).filter(|id| *id < 0);
+            app.show_menu(&event, Target::Person { user: menu.clone(), group });
+        }
+    };
+    let hue = author_id.unsigned_abs() % 12 * 30;
+    let outgoing = message.outgoing;
     view! {
         {separator}
-        <article class="message" class:head=head tabindex="0">
-            {head.then(|| view! { <UserAvatar user=message.author.clone() /> })}
-            <div class="message-body">
+        <article class="message" class:head=head class:own=outgoing class:mentioned=message.mentioned tabindex="0">
+            {head.then(|| view! {
+                <button class="author-avatar" aria-label="Профиль" on:click=profile on:contextmenu=person_menu>
+                    <UserAvatar user=author.clone() />
+                </button>
+            })}
+            <div class="bubble" class:bare=bare class:media={kind.is_some_and(framed) && message.reply_to.is_none()}>
                 {head.then(|| view! {
                     <header>
-                        <strong>{message.author.name.clone()}</strong>
-                        {message.author.bot.then(|| view! { <small class="tag">"бот"</small> })}
-                        <time>{time(message.date)}</time>
+                        <button class="author" style=format!("--hue:{hue}") on:click=profile>{author.name.clone()}</button>
+                        {author.bot.then(|| view! { <small class="tag">"бот"</small> })}
                     </header>
                 })}
                 {message.reply_to.clone().map(|reply| view! {
                     <blockquote class="reply">
                         <strong>{if reply.author.is_empty() { "Ответ".into() } else { reply.author }}</strong>
-                        " " {reply.text}
+                        <span>{reply.text}</span>
                     </blockquote>
+                })}
+                {message.attachment.clone().map(|attachment| {
+                    view! { <AttachmentView attachment chat=chat_id message=id outgoing /> }
                 })}
                 {(!message.text.is_empty()).then(|| view! {
                     <div class="text" class:big=big>
                         {split_spans(&message.text, &message.entities).into_iter().map(text_span).collect_view()}
-                        {message.edited.then(|| view! { <small class="edited">" (изменено)"</small> })}
                     </div>
                 })}
-                {message.attachment.clone().map(|attachment| view! { <AttachmentView attachment /> })}
+                <small class="stamp">
+                    {message.edited.then_some("изменено ")}
+                    <time>{time(message.date)}</time>
+                </small>
                 {(!message.reactions.is_empty()).then(|| view! {
                     <div class="reactions">
                         {message.reactions.iter().cloned().map(|r| view! {
@@ -373,6 +461,11 @@ fn MessageRow(row: Row, draft: Draft) -> impl IntoView {
         </article>
     }
     .into_any()
+}
+
+/// Картинка во всю ширину пузыря, без полей.
+fn framed(kind: AttachmentKind) -> bool {
+    matches!(kind, AttachmentKind::Photo | AttachmentKind::Video)
 }
 
 /// Одно-три эмодзи без текста показываются крупно.
@@ -423,85 +516,26 @@ pub fn file_size(bytes: u64) -> String {
 }
 
 #[component]
-fn AttachmentView(attachment: Attachment) -> impl IntoView {
+fn AttachmentView(
+    attachment: Attachment,
+    chat: i64,
+    message: i32,
+    outgoing: bool,
+) -> impl IntoView {
     let app = app();
-    let Attachment { kind, name, mime, size, width, height, key } = attachment;
-    let ratio = match (width, height) {
-        (Some(w), Some(h)) if w > 0 && h > 0 => {
-            format!("aspect-ratio:{w}/{h};width:min({w}px, 100%)")
+    match attachment.kind {
+        AttachmentKind::Sticker => view! { <StickerView attachment /> }.into_any(),
+        AttachmentKind::Voice | AttachmentKind::Audio => {
+            view! { <Sound attachment chat message outgoing /> }.into_any()
         }
-        _ => String::new(),
-    };
-    match kind {
-        AttachmentKind::Sticker if mime != "image/webp" => {
-            // Анимированные стикеры браузер не покажет — остаётся их эмодзи.
-            view! { <div class="text big">{name}</div> }.into_any()
+        AttachmentKind::Round => {
+            view! { <RoundVideo attachment chat message outgoing /> }.into_any()
         }
-        AttachmentKind::Photo | AttachmentKind::Sticker => {
-            let url = RwSignal::new(None::<String>);
-            let failed = RwSignal::new(false);
-            let (load_key, load_mime) = (key.clone(), mime.clone());
-            spawn_local(async move {
-                match api::media_url(&load_key, &load_mime).await {
-                    Ok(loaded) => {
-                        url.try_set(Some(loaded));
-                    }
-                    Err(_) => {
-                        failed.try_set(true);
-                    }
-                }
-            });
-            let sticker = kind == AttachmentKind::Sticker;
-            view! {
-                <button class="picture" class:sticker=sticker style=ratio disabled=sticker on:click=move |_| {
-                    app.dialog.set(Some(Dialog::Picture { key: key.clone(), mime: mime.clone() }));
-                }>
-                    {move || match (url.get(), failed.get()) {
-                        (Some(url), _) => view! { <img src=url alt=name.clone() /> }.into_any(),
-                        (None, true) => "Не удалось загрузить".into_any(),
-                        (None, false) => ().into_any(),
-                    }}
-                </button>
-            }
-            .into_any()
-        }
-        AttachmentKind::Video | AttachmentKind::Audio => {
-            let url = RwSignal::new(None::<String>);
-            let loading = RwSignal::new(false);
-            let load_key = key.clone();
-            let title = name.clone();
-            let load = move |_| {
-                loading.set(true);
-                let (key, mime) = (load_key.clone(), mime.clone());
-                spawn_local(async move {
-                    match api::media_url(&key, &mime).await {
-                        Ok(loaded) => {
-                            url.try_set(Some(loaded));
-                        }
-                        Err(error) => app.toast(true, error),
-                    }
-                    loading.try_set(false);
-                });
-            };
-            view! {
-                {move || match url.get() {
-                    Some(url) if kind == AttachmentKind::Video => {
-                        view! { <video src=url controls autoplay style=ratio.clone()></video> }.into_any()
-                    }
-                    Some(url) => view! { <audio src=url controls autoplay></audio> }.into_any(),
-                    None => view! {
-                        <button class="file" disabled=move || loading.get() on:click=load.clone()>
-                            <span class="play">"▶"</span>
-                            <span>{title.clone()} <small>{move || {
-                                if loading.get() { "Загружаем…".into() } else { file_size(size) }
-                            }}</small></span>
-                        </button>
-                    }.into_any(),
-                }}
-            }
-            .into_any()
+        AttachmentKind::Photo | AttachmentKind::Video => {
+            view! { <Picture attachment message /> }.into_any()
         }
         AttachmentKind::File => {
+            let Attachment { name, size, key, .. } = attachment;
             let loading = RwSignal::new(false);
             let title = name.clone();
             view! {
@@ -524,6 +558,60 @@ fn AttachmentView(attachment: Attachment) -> impl IntoView {
             }
             .into_any()
         }
+    }
+}
+
+/// Фото или кадр видео; нажатие открывает просмотр во всё окно.
+#[component]
+fn Picture(attachment: Attachment, message: i32) -> impl IntoView {
+    let app = app();
+    let video = attachment.kind == AttachmentKind::Video;
+    let ratio = match (attachment.width, attachment.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => {
+            // Узкая высокая картинка должна влезть по высоте, не растягиваясь.
+            let wide = w.min(420).min(340 * w / h).max(if video { 160 } else { 60 });
+            format!("aspect-ratio:{w}/{h};width:min({wide}px, 100%)")
+        }
+        _ if video => "aspect-ratio:16/9;width:min(320px, 100%)".into(),
+        _ => String::new(),
+    };
+    let url = RwSignal::new(None::<String>);
+    let failed = RwSignal::new(false);
+    let (key, mime) = match video {
+        true => (attachment.preview.clone(), "image/jpeg".to_owned()),
+        false => (Some(attachment.key.clone()), attachment.mime.clone()),
+    };
+    if let Some(key) = key {
+        spawn_local(async move {
+            match api::media_url(&key, &mime).await {
+                Ok(loaded) => {
+                    url.try_set(Some(loaded));
+                }
+                Err(_) => {
+                    failed.try_set(true);
+                }
+            }
+        });
+    }
+    let facts = video.then(|| match attachment.duration {
+        Some(length) => clock(length.into()),
+        None => file_size(attachment.size),
+    });
+    let name = attachment.name.clone();
+    view! {
+        <button class="picture" style=ratio on:click=move |_| {
+            app.dialog.set(Some(Dialog::Viewer { id: message, attachment: attachment.clone() }));
+        }>
+            {move || match (url.get(), failed.get() && !video) {
+                (Some(url), _) => view! { <img src=url alt=name.clone() /> }.into_any(),
+                (None, true) => "Не удалось загрузить".into_any(),
+                (None, false) => ().into_any(),
+            }}
+            {facts.map(|facts| view! {
+                <span class="play"><Glyph icon=Icon::Play /></span>
+                <small class="length">{facts}</small>
+            })}
+        </button>
     }
 }
 
@@ -619,7 +707,8 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
         // Во время набора иероглифов Enter подтверждает слово, а не сообщение.
         "Enter" if !event.shift_key() && !event.is_composing() => {
             // На телефоне Enter — это новая строка, для отправки есть кнопка.
-            if !app.platform.with_untracked(|p| p.mobile) {
+            let sends = app.settings.with_untracked(|s| s.appearance.enter_sends);
+            if !app.platform.with_untracked(|p| p.mobile) && (sends || event.ctrl_key()) {
                 event.prevent_default();
                 send();
             }
@@ -674,6 +763,11 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
             _ => Vec::new(),
         })
     });
+    let stickers = RwSignal::new(false);
+    let recording = RwSignal::new(false);
+    let can_record = Memo::new(move |_| {
+        draft.text.with(|text| text.trim().is_empty()) && draft.editing.with(Option::is_none)
+    });
     let placeholder = chat.with_value(|c| match c.direct {
         true => format!("Написать {}", c.title),
         false => format!("Написать в #{}", c.title),
@@ -707,7 +801,10 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
                     </div>
                 })
             }}
-            <div class="composer-row">
+            <Show when=move || recording.get()>
+                <Recorder chat reply=draft.reply open=recording />
+            </Show>
+            <div class="composer-row" class:hidden=move || recording.get()>
                 <IconButton icon=Icon::Attach label="Прикрепить файл" on_press=move || {
                     spawn_local(async move {
                         match api::pick_file("").await {
@@ -738,7 +835,19 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
                         }
                     }
                 ></textarea>
-                <IconButton icon=Icon::Send label="Отправить" on_press=send />
+                <span class="menu-anchor">
+                    <IconButton icon=Icon::Smile label="Стикеры" active=stickers on_press=move || stickers.set(true) />
+                    <Popover open=stickers class="sticker-panel">
+                        <StickerPanel chat reply=draft.reply open=stickers />
+                    </Popover>
+                </span>
+                {move || if can_record.get() {
+                    view! {
+                        <IconButton icon=Icon::Mic label="Записать голосовое" on_press=move || recording.set(true) />
+                    }.into_any()
+                } else {
+                    view! { <IconButton icon=Icon::Send label="Отправить" class="accent" on_press=send /> }.into_any()
+                }}
             </div>
             <p class="typing">{move || match app.typing_here().as_slice() {
                 [] => String::new(),
@@ -749,6 +858,99 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
         </div>
     }
     .into_any()
+}
+
+/// Запись голосового сообщения: идёт, пока эта строка на экране.
+#[component]
+fn Recorder(
+    chat: StoredValue<OpenChat>,
+    reply: RwSignal<Option<Message>>,
+    open: RwSignal<bool>,
+) -> impl IntoView {
+    let app = app();
+    // Начало записи: до него человек ещё отвечает на вопрос о доступе к микрофону.
+    let started = RwSignal::new(None::<f64>);
+    let now = RwSignal::new(0.0);
+    let sending = RwSignal::new(false);
+    let sent = StoredValue::new(false);
+    app.playing.set(None);
+    spawn_local(async move {
+        match api::call::<Value>("start_voice_note", json!({})).await {
+            Ok(_) if open.try_get_untracked() == Some(true) => {
+                now.try_set(js_sys::Date::now());
+                started.try_set(Some(js_sys::Date::now()));
+            }
+            // Передумали, пока система спрашивала разрешение.
+            Ok(_) => {
+                let _ = api::call::<Value>("cancel_voice_note", json!({})).await;
+            }
+            Err(error) => {
+                app.toast(true, error);
+                open.try_set(false);
+            }
+        }
+    });
+    let ticking = set_interval_with_handle(
+        move || {
+            if !sending.get_untracked() {
+                now.set(js_sys::Date::now());
+            }
+        },
+        Duration::from_millis(200),
+    );
+    let escape = window_event_listener(leptos::ev::keydown, move |event| {
+        if event.key() == "Escape" {
+            open.set(false);
+        }
+    });
+    on_cleanup(move || {
+        if let Ok(ticking) = ticking {
+            ticking.clear();
+        }
+        escape.remove();
+        // Закрыли чат или нажали «отменить» — запись никуда не уходит.
+        if !sent.get_value() {
+            spawn_local(async {
+                let _ = api::call::<Value>("cancel_voice_note", json!({})).await;
+            });
+        }
+    });
+    let send = move || {
+        if started.get_untracked().is_none() || sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        sent.set_value(true);
+        let (chat_id, topic_id) = chat.with_value(|c| (c.chat_id, c.topic_id));
+        let reply_to = reply.get_untracked().map(|m| m.id);
+        reply.set(None);
+        spawn_local(async move {
+            let args = json!({ "chatId": chat_id, "topicId": topic_id, "replyTo": reply_to });
+            match api::call::<Message>("send_voice_note", args).await {
+                Ok(message) => app.accept(message),
+                Err(error) => app.toast(true, error),
+            }
+            open.try_set(false);
+        });
+    };
+    view! {
+        <div class="composer-row recorder" role="status">
+            <IconButton icon=Icon::Trash label="Отменить запись" class="danger" on_press=move || open.set(false) />
+            <span class="record-dot"></span>
+            <span class="record-time">{move || match started.get() {
+                Some(start) => clock((now.get() - start) / 1000.0),
+                None => "Включаем микрофон…".into(),
+            }}</span>
+            <span class="meter"><i style=move || {
+                format!("width:{}%", (app.level.with(|l| l.output) * 100.0).min(100.0))
+            }></i></span>
+            {move || if sending.get() {
+                view! { <span class="spinner"></span> }.into_any()
+            } else {
+                view! { <IconButton icon=Icon::Send label="Отправить голосовое" class="accent" on_press=send /> }.into_any()
+            }}
+        </div>
+    }
 }
 
 /// Отправляет, правит или выполняет команду плагина — смотря что набрано.

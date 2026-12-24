@@ -24,8 +24,38 @@
     message(people[2], "ок", 1500, { reply_to: { id: 105, author: "Аня Морозова", text: "Я тоже. Правила тут" } }),
     message(people[4], "", 1200, { attachment: { kind: "photo", name: "photo.jpg", mime: "image/svg+xml", size: 120000, width: 640, height: 360, key: "photo" } }),
     message(people[2], "", 1100, { attachment: { kind: "file", name: "mods-1.20.zip", mime: "application/zip", size: 48234567, width: null, height: null, key: "zip" } }),
+    message(people[1], "", 900, { attachment: { kind: "voice", name: "voice.ogg", mime: "audio/wav", size: 9000, width: null, height: null, duration: 2, waveform: Array.from({ length: 100 }, (_, i) => Math.round(15 + 15 * Math.sin(i / 5))), unheard: true, key: "voice" } }),
+    message(me, "", 850, { attachment: { kind: "video", name: "clip.mp4", mime: "video/mp4", size: 5200000, width: 1280, height: 720, duration: 75, preview: "frame", key: "clip" } }),
+    message(people[3], "", 800, { attachment: { kind: "sticker", name: "🐱", mime: "application/x-tgsticker", size: 9000, width: 180, height: 180, key: "tgs" } }),
+    message(people[3], "", 790, { attachment: { kind: "sticker", name: "🦊", mime: "application/x-tgsticker", size: 9000, width: 180, height: 180, key: "broken-tgs" } }),
     message(people[1], "🔥", 60),
   ];
+  // Секунда тона в WAV и простейшая анимация: настоящие форматы, но без чужих файлов.
+  const tone = () => {
+    const rate = 8000, count = rate * 2;
+    const view = new DataView(new ArrayBuffer(44 + count * 2));
+    const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+    text(0, "RIFF"); view.setUint32(4, 36 + count * 2, true); text(8, "WAVEfmt "); view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
+    view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, "data"); view.setUint32(40, count * 2, true);
+    for (let i = 0; i < count; i++) view.setInt16(44 + i * 2, Math.sin(i / 4) * 3000, true);
+    return new Uint8Array(view.buffer);
+  };
+  const lottie = async () => {
+    const still = (k) => ({ a: 0, k });
+    const animation = {
+      v: "5.5.2", tgs: 1, fr: 30, ip: 0, op: 60, w: 512, h: 512, ddd: 0, assets: [],
+      layers: [{ ddd: 0, ind: 1, ty: 4, sr: 1, ip: 0, op: 60, st: 0, bm: 0,
+        ks: { o: still(100), r: { a: 1, k: [{ t: 0, s: [0], i: { x: [0.8], y: [0.8] }, o: { x: [0.2], y: [0.2] } }, { t: 60, s: [360] }] }, p: still([256, 256, 0]), a: still([0, 0, 0]), s: still([100, 100, 100]) },
+        shapes: [{ ty: "gr", it: [
+          { ty: "rc", d: 1, s: still([300, 300]), p: still([0, 0]), r: still(40) },
+          { ty: "fl", c: still([1, 0.6, 0.1, 1]), o: still(100), r: 1 },
+          { ty: "tr", p: still([0, 0]), a: still([0, 0]), s: still([100, 100]), r: still(0), o: still(100) },
+        ] }] }],
+    };
+    const packed = new Blob([JSON.stringify(animation)]).stream().pipeThrough(new CompressionStream("gzip"));
+    return new Uint8Array(await new Response(packed).arrayBuffer());
+  };
   const processing = {
     input_gain_db: 0, echo_cancellation: true, noise: "neural", high_pass_hz: 80, gate: false, gate_auto: true,
     gate_threshold_db: -45, auto_gain: true, compressor: false, bass_db: 0, presence_db: 0, treble_db: 0,
@@ -36,6 +66,7 @@
       audio: { input: null, output: "hp", output_volume: 1, processing, custom_presets: [{ name: "Мой микрофон", processing: { ...processing, bass_db: 3 } }], push_to_talk: false },
       hotkeys: { mute: "Ctrl+Shift+M", deafen: "Ctrl+Shift+D", push_to_talk: "", overlay: "Ctrl+Shift+O" },
       stream: "p720_f30", user_volumes: {}, overlay: { enabled: false, corner: "top_left", opacity: 0.85, speaking_only: false }, plugins: {}, auto_update: true,
+      notifications: { enabled: true, preview: true, sound: true, background: true },
     },
     update: { state: "none" },
     voice: { status: "idle", server_id: null, topic_id: null, room_id: null, channel_name: "", muted: false, deafened: false, muted_by_admin: false, camera: false, screen: false, participants: [] },
@@ -85,6 +116,8 @@
     overview: () => ({
       servers: [
         { id: -1001, title: "Вечерние катки", avatar: null, unread: 4, mentions: 0, forum: true, can_manage: true, call_active: true },
+        { id: -1003, title: "Старый клан", avatar: null, unread: 0, mentions: 0, forum: false, can_manage: false, call_active: false, archived: true },
+        { id: -1004, title: "Музыканты", avatar: null, unread: 0, mentions: 0, forum: false, can_manage: false, call_active: false, muted: true },
         { id: -1002, title: "Rust по-русски", avatar: null, unread: 128, mentions: 1, forum: true, can_manage: false, call_active: false },
       ],
       directs: [
@@ -105,7 +138,7 @@
     members: () => people,
     history: ({ chatId, topicId, before }) => (before ? [] : history.map((m) => ({ ...m, chat_id: chatId, topic_id: topicId }))),
     send_text: ({ chatId, topicId, content }) => message(me, content, 0, { chat_id: chatId, topic_id: topicId }),
-    media: ({ key }) => new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><rect width="640" height="360" fill="#35606b"/><circle cx="480" cy="110" r="46" fill="#ffd27a"/><path d="M0 360L200 150 330 280 430 200 640 360z" fill="#17343c"/></svg>`),
+    media: ({ key }) => key === "voice" ? tone() : key === "tgs" ? lottie() : key === "broken-tgs" ? new Uint8Array([1, 2, 3]) : new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><rect width="640" height="360" fill="#35606b"/><circle cx="480" cy="110" r="46" fill="#ffd27a"/><path d="M0 360L200 150 330 280 430 200 640 360z" fill="#17343c"/></svg>`),
     join_voice: ({ serverId, topicId, name }) => {
       setVoice({ status: "connecting", server_id: serverId, topic_id: topicId, room_id: -1001, channel_name: name });
       const person = (user, more = {}) => ({ user, me: user.id === 1, muted: false, camera: null, screen: null, ...more });
@@ -123,13 +156,39 @@
     plugins: () => state.plugins,
     qr_login: () => '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="220"><rect width="220" height="220" fill="#ccc"/></svg>',
     plugin_call: () => null,
+    viewing: () => null,
+    requested_chat: () => null,
+    mute_chat: ({ chatId, topicId, seconds }) => emit("mute_changed", { chat_id: chatId, topic_id: topicId, muted: seconds !== 0 }),
+    profile: ({ userId }) => ({
+      user: people.find((p) => p.id === userId) ?? people[1], about: "Играю по вечерам, пишу на Rust", phone: userId === 2 ? "+7 900 000-00-00" : null,
+      seen: userId === 4 ? { k: "at", v: now - 90000 } : { k: "online" }, common_groups: 3, contact: userId === 2, blocked: false, muted: false,
+    }),
+    group: ({ id }) => ({
+      id, title: "Вечерние катки", about: "Играем каждый вечер", username: "evening_games", avatar: null, members: 5, muted: false, forum: true, slow_mode: 0,
+      permissions: { text: true, media: true, stickers: true, links: true, polls: true, invite: true, pin: false, info: false, topics: false },
+      owner: true, can_edit: true, can_restrict: true, can_promote: true, can_invite: true, supergroup: true,
+    }),
+    group_members: () => people.map((user, i) => ({ user, role: ["owner", "admin", "member", "member", "member"][i], title: null })),
+    own_profile: () => ({ first_name: "Аня", last_name: "Морозова", about: "", username: "anya", phone: "+7 900 111-22-33" }),
+    account_devices: () => [
+      { id: "1", app: "TgDisco 0.1.2", device: "Debian 13", place: "Германия", active: now, current: true },
+      { id: "9007199254740993", app: "Telegram Desktop 6.3", device: "Windows 11", place: "Германия", active: now - 90000, current: false },
+    ],
+    privacy: () => ["phone", "last_seen"].map((topic) => ({ topic, audience: "contacts", exceptions: 1 })),
+    blocked_people: () => [people[3]],
+    background_allowed: () => true,
+    sticker_sets: () => [{ id: "recent", title: "Недавние", count: 0 }, { id: "favorite", title: "Избранные", count: 0 }, { id: "77", title: "Коты", count: 24 }],
+    sticker_set: ({ id }) => (id === "77" ? Array.from({ length: 24 }, (_, i) => ({ id: `90071992547409${i + 10}`, emoji: "🐱", preview: `sticker:${i}:preview` })) : []),
+    send_sticker: ({ chatId, topicId }) => message(me, "", 0, { chat_id: chatId, topic_id: topicId, attachment: { kind: "sticker", name: "🐱", mime: "application/x-tgsticker", size: 9000, width: 180, height: 180, key: "tgs" } }),
+    start_voice_note: () => null,
+    send_voice_note: ({ chatId, topicId }) => message(me, "", 0, { chat_id: chatId, topic_id: topicId, attachment: { kind: "voice", name: "voice.ogg", mime: "audio/wav", size: 9000, width: null, height: null, duration: 2, waveform: [3, 9, 27, 31, 12], unheard: true, key: "voice" } }),
   };
   window.__TAURI__ = {
     core: {
       convertFileSrc: () => "/plugin/",
       invoke: async (name, args) => {
         calls.push([name, args]);
-        return structuredClone(commands[name]?.(args ?? {}) ?? null);
+        return structuredClone((await commands[name]?.(args ?? {})) ?? null);
       },
     },
     event: { listen: async (_, handler) => handlers.push(handler) },

@@ -92,6 +92,128 @@ export async function transferredFile(transfer) {
   return file ? read(file) : null;
 }
 
+// ------------------------------------------------------------------ окно
+
+export const narrow = () => matchMedia("(max-width: 720px)").matches;
+export const focused = () => document.hasFocus();
+
+export function whenVisible(element, then) {
+  const watcher = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        watcher.disconnect();
+        then();
+      }
+    },
+    { rootMargin: "200px" },
+  );
+  watcher.observe(element);
+}
+
+// ------------------------------------------------------------------ стикеры
+
+// Анимация приходит сжатой от незнакомых людей: распаковать гигабайт нулей нельзя.
+const TGS_LIMIT = 8 * 1024 * 1024;
+const animations = new Map();
+let player = null;
+
+async function unpack(data) {
+  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  for (let size = 0; ; ) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.length;
+    if (size > TGS_LIMIT) {
+      reader.cancel();
+      throw new Error("анимация слишком большая");
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+function animation(key) {
+  let text = animations.get(key);
+  if (!text) {
+    text = tauri()
+      .core.invoke("media", { key })
+      .then((data) => unpack(new Uint8Array(data)));
+    text.catch(() => animations.delete(key));
+    animations.set(key, text);
+    if (animations.size > 60) animations.delete(animations.keys().next().value);
+  }
+  return text;
+}
+
+async function lottieSticker(host, key) {
+  player ??= import("/lottie.js").then((module) => module.default);
+  const [lottie, text] = await Promise.all([player, animation(key)]);
+  if (!host.isConnected) return null;
+  const shown = lottie.loadAnimation({
+    container: host,
+    renderer: "canvas",
+    loop: true,
+    autoplay: false,
+    // Проигрыватель правит данные под себя, поэтому каждому своя копия.
+    animationData: JSON.parse(text),
+    rendererSettings: { clearCanvas: true },
+  });
+  return { play: () => shown.play(), pause: () => shown.pause(), remove: () => shown.destroy() };
+}
+
+async function videoSticker(host, key, mime) {
+  const video = document.createElement("video");
+  Object.assign(video, { muted: true, loop: true, playsInline: true, src: await mediaUrl(key, mime) });
+  await new Promise((resolve, reject) => {
+    video.onloadeddata = resolve;
+    video.onerror = () => reject(new Error("видео не воспроизводится"));
+  });
+  host.append(video);
+  return { play: () => video.play().catch(() => {}), pause: () => video.pause(), remove: () => video.remove() };
+}
+
+async function stillSticker(host, key, mime) {
+  const image = new Image();
+  image.src = await mediaUrl(key, mime);
+  await image.decode();
+  host.append(image);
+  return { play() {}, pause() {}, remove: () => image.remove() };
+}
+
+/** Показывает стикер в `host`; двигается он, только пока виден. */
+export function showSticker(host, key, mime, onFail) {
+  let shown = null;
+  let visible = false;
+  let gone = false;
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const update = () => (visible && !calm && !document.hidden ? shown?.play() : shown?.pause());
+  const watcher = new IntersectionObserver((entries) => {
+    visible = entries.at(-1).isIntersecting;
+    update();
+  });
+  const show = mime === "application/x-tgsticker" ? lottieSticker : mime.startsWith("video/") ? videoSticker : stillSticker;
+  show(host, key, mime).then(
+    (ready) => {
+      if (gone) return ready?.remove();
+      shown = ready;
+      watcher.observe(host);
+    },
+    (error) => {
+      console.warn("стикер", error);
+      if (!gone) onFail();
+    },
+  );
+  document.addEventListener("visibilitychange", update);
+  return () => {
+    gone = true;
+    watcher.disconnect();
+    document.removeEventListener("visibilitychange", update);
+    shown?.remove();
+  };
+}
+
 // ------------------------------------------------------------------ видео
 
 const VERTEX = `

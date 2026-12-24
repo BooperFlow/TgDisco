@@ -927,7 +927,7 @@ fn next_generation() -> u64 {
     NEXT.fetch_add(1, Relaxed)
 }
 
-async fn request_permission(_kind: &'static str, _refusal: &str) -> Result<()> {
+pub(crate) async fn request_permission(_kind: &'static str, _refusal: &str) -> Result<()> {
     #[cfg(target_os = "android")]
     if !tgd_calls::platform::request_permission(_kind).await? {
         bail!("{_refusal}");

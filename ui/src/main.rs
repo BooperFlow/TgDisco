@@ -1,14 +1,20 @@
+mod account;
 mod api;
 mod channels;
 mod chat;
 mod dialogs;
 mod keys;
 mod login;
+mod media;
+mod menus;
 mod overlay;
+mod people;
+mod rail;
 mod report;
 mod settings;
 mod stage;
 mod state;
+mod stickers;
 mod widgets;
 
 use leptos::prelude::*;
@@ -35,13 +41,19 @@ fn Root() -> impl IntoView {
     let ready = Memo::new(move |_| matches!(app.auth.get(), AuthState::Ready { .. }));
     view! {
         <Show when=move || ready.get() fallback=login::Login>
-            <main class="shell" class:detail=move || app.detail_open.get()>
-                <channels::Rail />
+            <main
+                class="shell"
+                class:detail=move || app.detail_open.get()
+                class:bubbles=move || app.settings.with(|s| s.appearance.bubbles)
+                style=move || format!("--scale:{}", app.settings.with(|s| s.appearance.text_scale))
+            >
+                <rail::Rail />
                 <channels::Sidebar />
                 <chat::Main />
             </main>
         </Show>
         <dialogs::Dialogs />
+        <menus::ContextMenu />
         <widgets::Toasts />
     }
     .into_any()

@@ -1,5 +1,6 @@
 use std::sync::{Arc, Weak};
 
+use grammers_client::peer::Peer;
 use grammers_mtsender::UpdatesConfiguration;
 use grammers_session::types::PeerId;
 use grammers_session::updates::UpdatesLike;
@@ -51,6 +52,9 @@ impl Telegram {
                         let Some(telegram) = Weak::upgrade(&weak) else { return };
                         for peer in peers.iter_peers() {
                             telegram.directory.remember_peer(peer);
+                            if let Peer::Channel(channel) = peer {
+                                telegram.rules.note_broadcast(dialog_id(channel.id()));
+                            }
                         }
                         telegram.handle(update);
                     }
@@ -88,6 +92,26 @@ impl Telegram {
                 chat_id: Some(dialog_id(PeerId::channel_unchecked(u.channel_id))),
                 ids: u.messages,
             }),
+            U::ReadHistoryInbox(u) => self.emit(AppEvent::Read {
+                chat_id: dialog_id(u.peer),
+                topic_id: u.top_msg_id,
+                up_to: u.max_id,
+                unread: u.still_unread_count,
+            }),
+            U::ReadChannelInbox(u) => self.emit(AppEvent::Read {
+                chat_id: dialog_id(PeerId::channel_unchecked(u.channel_id)),
+                topic_id: None,
+                up_to: u.max_id,
+                unread: u.still_unread_count,
+            }),
+            // Сколько осталось в теме, Telegram не говорит; обычно её дочитывают до конца.
+            U::ReadChannelDiscussionInbox(u) => self.emit(AppEvent::Read {
+                chat_id: dialog_id(PeerId::channel_unchecked(u.channel_id)),
+                topic_id: Some(u.top_msg_id),
+                up_to: u.read_max_id,
+                unread: 0,
+            }),
+            U::NotifySettings(u) => self.rules_changed(&u),
             U::UserTyping(u) => self.typing_event(u.user_id, u.top_msg_id, u.user_id, &u.action),
             U::ChannelUserTyping(u) => {
                 let chat = dialog_id(PeerId::channel_unchecked(u.channel_id));

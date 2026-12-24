@@ -38,6 +38,18 @@ pub enum Icon {
     Puzzle,
     Chat,
     Expand,
+    Bell,
+    BellOff,
+    Archive,
+    Folder,
+    User,
+    Ban,
+    Phone,
+    Info,
+    Lock,
+    Keyboard,
+    Play,
+    Pause,
 }
 
 #[component]
@@ -104,6 +116,18 @@ pub fn Glyph(icon: Icon) -> impl IntoView {
         }
         Icon::Chat => &["M4 5h16v11H10l-5 4v-4H4z"],
         Icon::Expand => &["M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"],
+        Icon::Bell => &["M6 16V11a6 6 0 0 1 12 0v5l2 2H4z", "M10 21h4"],
+        Icon::BellOff => &["M6 16V11a6 6 0 0 1 12 0v5l2 2H4z", "M10 21h4", SLASH],
+        Icon::Archive => &["M3 5h18v4H3z", "M5 9v11h14V9M10 13h4"],
+        Icon::Folder => &["M3 6h7l2 2h9v11H3z"],
+        Icon::User => &["M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", "M4 21a8 8 0 0 1 16 0"],
+        Icon::Ban => &["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M5.700 5.700l12.600 12.600"],
+        Icon::Phone => &["M7 3h10v18H7z", "M11 18h2"],
+        Icon::Info => &["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M12 11v5M12 8v.1"],
+        Icon::Lock => &["M6 11h12v9H6z", "M8.500 11V8a3.500 3.500 0 0 1 7 0v3"],
+        Icon::Keyboard => &["M3 6h18v12H3z", "M7 10v.1M11 10v.1M15 10v.1M8 14h8"],
+        Icon::Play => &["M8 5l11 7-11 7z"],
+        Icon::Pause => &["M9 5v14M15 5v14"],
     };
     view! {
         <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">

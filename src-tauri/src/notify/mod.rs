@@ -1,0 +1,316 @@
+//! Уведомления о сообщениях.
+//!
+//! О каждом чате — одно уведомление с последними сообщениями. Все решения принимает одна
+//! задача по очереди: иначе «прочитано» могло бы обогнать само сообщение.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use serde::Serialize;
+use tgd_shared::{AppEvent, AuthState, Message};
+use tokio::sync::mpsc;
+
+use crate::core::Core;
+
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(target_os = "android", path = "android.rs")]
+mod platform;
+
+pub use platform::{allow_background, background_allowed};
+
+/// Чат и, если это группа с темами, тема.
+pub type Place = (i64, Option<i32>);
+
+/// Сколько последних сообщений помещается в уведомление.
+const LINES: usize = 6;
+const AVATAR_WAIT: Duration = Duration::from_secs(3);
+const GENERAL_TOPIC: i32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Line {
+    pub id: i32,
+    pub author: String,
+    pub text: String,
+    pub date: i64,
+    pub avatar: Option<PathBuf>,
+}
+
+/// Готовое уведомление об одном чате.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Card {
+    pub chat: i64,
+    pub topic: Option<i32>,
+    pub title: String,
+    pub group: bool,
+    pub lines: Vec<Line>,
+    pub avatar: Option<PathBuf>,
+    /// Без звука: так просил автор или настройки.
+    pub quiet: bool,
+}
+
+impl Card {
+    pub fn place(&self) -> Place {
+        (self.chat, self.topic)
+    }
+
+    /// Текст для систем, которые не умеют показывать переписку.
+    #[cfg(not(target_os = "android"))]
+    pub fn body(&self) -> String {
+        let line = |line: &Line| match self.group {
+            true => format!("{}: {}", line.author, line.text),
+            false => line.text.clone(),
+        };
+        self.lines.iter().map(line).collect::<Vec<_>>().join("\n")
+    }
+}
+
+enum Job {
+    Message(Box<Message>),
+    Read { place: Place, up_to: i32 },
+    Deleted { chat: Option<i64>, ids: Vec<i32> },
+    Settings,
+}
+
+#[derive(Default)]
+pub struct Notifier {
+    jobs: Mutex<Option<mpsc::UnboundedSender<Job>>>,
+    viewing: Mutex<Option<Place>>,
+    visible: AtomicBool,
+    requested: Mutex<Option<Place>>,
+}
+
+fn place((chat, topic): Place) -> Place {
+    // Тема «General» и группа без тем — одно и то же место.
+    (chat, topic.filter(|topic| *topic != GENERAL_TOPIC))
+}
+
+impl Notifier {
+    pub fn start(&self, core: &Arc<Core>) {
+        let (sender, jobs) = mpsc::unbounded_channel();
+        *self.jobs.lock() = Some(sender);
+        tauri::async_runtime::spawn(work(Arc::downgrade(core), jobs));
+        platform::start(core);
+    }
+
+    fn push(&self, job: Job) {
+        if let Some(jobs) = &*self.jobs.lock() {
+            let _ = jobs.send(job);
+        }
+    }
+
+    /// Смотрит, что приходит из Telegram.
+    pub fn observe(&self, event: &AppEvent) {
+        match event {
+            AppEvent::NewMessage(message) if !message.outgoing && !message.service => {
+                self.push(Job::Message(Box::new(message.clone())));
+            }
+            AppEvent::MessagesDeleted { chat_id, ids } => {
+                self.push(Job::Deleted { chat: *chat_id, ids: ids.clone() });
+            }
+            AppEvent::Read { chat_id, topic_id, up_to, .. } => {
+                self.read((*chat_id, *topic_id), *up_to);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn read(&self, chat: Place, up_to: i32) {
+        self.push(Job::Read { place: place(chat), up_to });
+    }
+
+    /// Поменяли настройки либо вошли или вышли.
+    pub fn settings_changed(&self) {
+        self.push(Job::Settings);
+    }
+
+    pub fn set_viewing(&self, chat: Option<Place>) {
+        *self.viewing.lock() = chat.map(place);
+    }
+
+    pub fn set_visible(&self, visible: bool) {
+        self.visible.store(visible, Relaxed);
+    }
+
+    fn is_seen(&self, chat: Place) -> bool {
+        self.visible.load(Relaxed) && *self.viewing.lock() == Some(chat)
+    }
+
+    pub fn take_requested(&self) -> Option<Place> {
+        self.requested.lock().take()
+    }
+}
+
+/// Нажали на уведомление. Интерфейс либо услышит событие, либо спросит сам, когда загрузится.
+pub fn open(core: &Core, chat: Place) {
+    *core.notifier.requested.lock() = Some(chat);
+    core.emit(AppEvent::OpenChat { chat_id: chat.0, topic_id: chat.1 });
+}
+
+/// «Прочитано» прямо из уведомления.
+pub async fn mark_read(core: &Core, chat: Place, up_to: i32) {
+    core.notifier.read(chat, up_to);
+    let answer = match core.telegram() {
+        Ok(telegram) => telegram.mark_read(chat.0, chat.1, up_to).await,
+        Err(error) => Err(error),
+    };
+    match answer {
+        Ok(()) => {
+            core.emit(AppEvent::Read { chat_id: chat.0, topic_id: chat.1, up_to, unread: 0 });
+        }
+        Err(error) => tracing::warn!("прочитано из уведомления: {error:#}"),
+    }
+}
+
+async fn work(core: Weak<Core>, mut jobs: mpsc::UnboundedReceiver<Job>) {
+    let mut cards = HashMap::<Place, Card>::new();
+    while let Some(job) = jobs.recv().await {
+        let Some(core) = core.upgrade() else { return };
+        match job {
+            Job::Message(message) => announce(&core, &mut cards, *message).await,
+            Job::Read { place, up_to } => {
+                forget(&mut cards, |card, line| card.place() == place && line.id <= up_to).await;
+            }
+            Job::Deleted { chat, ids } => {
+                forget(&mut cards, |card, line| {
+                    // У лички и простых групп номера сообщений общие, поэтому чат не указан.
+                    let here =
+                        chat.map_or(card.chat > -1_000_000_000_000, |chat| card.chat == chat);
+                    here && ids.contains(&line.id)
+                })
+                .await;
+            }
+            Job::Settings => {
+                let settings = core.store.settings().notifications;
+                let ready = matches!(core.auth(), AuthState::Ready { .. });
+                let connecting = matches!(core.auth(), AuthState::Connecting);
+                if !settings.enabled || !(ready || connecting) {
+                    forget(&mut cards, |_, _| true).await;
+                }
+                // Переподключение — не выход: службу из-за него не трогаем.
+                if !connecting {
+                    let stay = ready && settings.enabled && settings.background;
+                    platform::stay_connected(stay, ready && settings.enabled).await;
+                }
+            }
+        }
+    }
+}
+
+async fn announce(core: &Arc<Core>, cards: &mut HashMap<Place, Card>, message: Message) {
+    let settings = core.store.settings().notifications;
+    let place = place((message.chat_id, message.topic_id));
+    let Ok(telegram) = core.telegram() else { return };
+    if !settings.enabled
+        || core.notifier.is_seen(place)
+        || !telegram.wants_attention(&message).await
+    {
+        return;
+    }
+    let avatar = |id| {
+        let telegram = telegram.clone();
+        async move { tokio::time::timeout(AVATAR_WAIT, telegram.avatar_file(id)).await.ok().flatten() }
+    };
+    let group = message.chat_id < 0;
+    let card = cards.entry(place).or_insert_with(|| Card {
+        chat: place.0,
+        topic: place.1,
+        title: String::new(),
+        group,
+        lines: Vec::new(),
+        avatar: None,
+        quiet: false,
+    });
+    card.title = telegram.chat_title(place.0, place.1);
+    if card.avatar.is_none() {
+        card.avatar = avatar(place.0).await;
+    }
+    card.quiet = message.silent || !settings.sound;
+    card.lines.retain(|line| line.id != message.id);
+    card.lines.push(Line {
+        id: message.id,
+        author: message.author.name.clone(),
+        text: match settings.preview {
+            true => tgd_telegram::preview(&message),
+            false => "Новое сообщение".into(),
+        },
+        date: message.date,
+        avatar: match group {
+            true => avatar(message.author.id).await,
+            false => card.avatar.clone(),
+        },
+    });
+    let extra = card.lines.len().saturating_sub(LINES);
+    card.lines.drain(..extra);
+    if let Err(error) = platform::show(card, true).await {
+        tracing::warn!("уведомление: {error:#}");
+    }
+}
+
+/// Убирает строки из уведомлений, а опустевшие — целиком.
+async fn forget(cards: &mut HashMap<Place, Card>, gone: impl Fn(&Card, &Line) -> bool) {
+    let mut emptied = Vec::new();
+    for (place, card) in cards.iter_mut() {
+        let kept: Vec<Line> = card.lines.iter().filter(|line| !gone(card, line)).cloned().collect();
+        if kept.len() == card.lines.len() {
+            continue;
+        }
+        card.lines = kept;
+        let answer = if card.lines.is_empty() {
+            emptied.push(*place);
+            platform::hide(*place).await
+        } else {
+            platform::show(card, false).await
+        };
+        if let Err(error) = answer {
+            tracing::warn!("уведомление: {error:#}");
+        }
+    }
+    emptied.iter().for_each(|place| drop(cards.remove(place)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(group: bool) -> Card {
+        let line = |id, author: &str, text: &str| Line {
+            id,
+            author: author.into(),
+            text: text.into(),
+            date: 0,
+            avatar: None,
+        };
+        Card {
+            chat: -5,
+            topic: None,
+            title: "Друзья".into(),
+            group,
+            lines: vec![line(1, "Аня", "привет"), line(2, "Боря", "как дела?")],
+            avatar: None,
+            quiet: true,
+        }
+    }
+
+    #[test]
+    fn authors_are_named_only_in_groups() {
+        assert_eq!(card(true).body(), "Аня: привет\nБоря: как дела?");
+        assert_eq!(card(false).body(), "привет\nкак дела?");
+    }
+
+    #[test]
+    fn only_the_open_chat_in_a_visible_window_is_seen() {
+        let notifier = Notifier::default();
+        notifier.set_viewing(Some((-5, Some(GENERAL_TOPIC))));
+        assert!(!notifier.is_seen((-5, None)), "окно свёрнуто");
+        notifier.set_visible(true);
+        assert!(notifier.is_seen((-5, None)));
+        assert!(!notifier.is_seen((-5, Some(7))), "открыта другая тема");
+        notifier.set_viewing(None);
+        assert!(!notifier.is_seen((-5, None)));
+    }
+}

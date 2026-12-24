@@ -55,6 +55,7 @@ enum Role {
 struct Wanted {
     in_call: bool,
     mic_test: bool,
+    recording: bool,
     input: Option<String>,
     output: Option<String>,
     system: Option<String>,
@@ -75,6 +76,8 @@ struct Shared {
     deafened: AtomicBool,
     push_to_talk: AtomicBool,
     talking: AtomicBool,
+    /// Голосовое сообщение, которое сейчас записывают.
+    note: Mutex<Option<Vec<i16>>>,
 }
 
 impl Shared {
@@ -100,6 +103,8 @@ impl Shared {
 
 /// Источник в микшере, через который пользователь слышит себя в проверке микрофона.
 const SELF_SOURCE: u32 = 0;
+/// Длиннее часа голосовых не бывает, а забытая запись не должна съесть всю память.
+const NOTE_LIMIT: usize = 60 * 60 * crate::SAMPLE_RATE as usize;
 
 pub struct AudioEngine {
     shared: Arc<Shared>,
@@ -126,6 +131,7 @@ impl AudioEngine {
             deafened: AtomicBool::new(false),
             push_to_talk: AtomicBool::new(settings.push_to_talk),
             talking: AtomicBool::new(false),
+            note: Mutex::new(None),
         });
         let (commands, inbox) = mpsc::channel();
         platform::watch_devices(&commands);
@@ -169,6 +175,19 @@ impl AudioEngine {
             self.shared.mixer.lock().remove(SELF_SOURCE);
         }
         self.update(|w| w.mic_test = active);
+    }
+
+    /// Начинает записывать голосовое сообщение. Разговору это не мешает, а выключенный в
+    /// канале микрофон так и остаётся выключенным: запись слышит только сам человек.
+    pub fn start_note(&self) {
+        *self.shared.note.lock() = Some(Vec::new());
+        self.update(|w| w.recording = true);
+    }
+
+    /// Заканчивает запись и отдаёт её: моно, 48 кГц.
+    pub fn finish_note(&self) -> Option<Vec<i16>> {
+        self.update(|w| w.recording = false);
+        self.shared.note.lock().take()
     }
 
     /// Захват системного звука для стрима; `None` — остановить.
@@ -242,7 +261,8 @@ fn control_loop(
         }
 
         let wanted = shared.wanted.lock().clone();
-        let running = wanted.in_call || wanted.mic_test;
+        let playing = wanted.in_call || wanted.mic_test;
+        let running = playing || wanted.recording;
         idle = !running && wanted.system.is_none();
         let now_natural = platform::natural_microphone(&shared.processing.lock());
         if now_natural != natural {
@@ -253,7 +273,7 @@ fn control_loop(
             list.iter().find(|d| d.is_default).map(|d| d.id.clone())
         };
         let mut errors = Vec::new();
-        refresh(&mut output, running, &wanted.output, default_of(&devices.outputs), || {
+        refresh(&mut output, playing, &wanted.output, default_of(&devices.outputs), || {
             platform::open_output(&shared, &commands, wanted.output.as_deref())
         })
         .unwrap_or_else(|e| errors.push(format!("Не открыть вывод звука: {e:#}")));
@@ -358,6 +378,11 @@ impl MicrophoneState {
         if mic_test {
             let stereo: Vec<i16> = frame.iter().flat_map(|s| [to_i16(*s); 2]).collect();
             shared.mixer.lock().push(SELF_SOURCE, &stereo);
+        }
+        if let Some(note) = &mut *shared.note.lock()
+            && note.len() < NOTE_LIMIT
+        {
+            note.extend(frame.map(to_i16));
         }
         if transmit && shared.in_call.load(Relaxed) {
             (shared.callbacks.voice)(&frame.map(to_i16));

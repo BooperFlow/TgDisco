@@ -124,7 +124,7 @@ mod platform {
     }
 
     pub async fn find(core: &Core) -> Result<Option<Found>> {
-        let check = core.app().updater()?.check().await;
+        let check = core.app()?.updater()?.check().await;
         let update = check.context("Не удалось проверить обновления")?;
         Ok(update.map(|update| Found { update, data: None }))
     }
@@ -149,7 +149,7 @@ mod platform {
             let Some(data) = data else { bail!("обновление не скачано") };
             // В Windows процесс завершается внутри `install`, а перезапускает его установщик.
             tokio::task::spawn_blocking(move || update.install(data)).await??;
-            core.app().restart();
+            core.app()?.restart();
         }
     }
 }

@@ -1,49 +1,58 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde_json::{Value, json};
-use tgd_shared::{
-    Corner, CustomPreset, Hotkeys, PluginInfo, PluginManifest, UpdateState, VoiceProcessing,
-};
+use serde_json::json;
+use tgd_shared::{Corner, CustomPreset, Hotkeys, PluginInfo, PluginManifest, VoiceProcessing};
 
+use crate::account::{AboutTab, AccountTab, ChatsTab, DevicesTab, NotificationsTab, PrivacyTab};
 use crate::api;
-use crate::channels::{DeviceList, NoiseChoice, PresetChips};
+use crate::channels::{Microphone, NoiseChoice, PresetChips, Speakers};
 use crate::dialogs::QualityChoice;
 use crate::keys::combination;
 use crate::state::{Dialog, Tab, app};
-use crate::widgets::{Slider, Toggle, decibels, percent};
+use crate::widgets::{Glyph, Icon, Slider, Toggle, decibels, percent};
 
 #[component]
 pub fn Settings(tab: Tab) -> impl IntoView {
     let tab = RwSignal::new(tab);
     let tabs = [
-        (Tab::Voice, "Голос"),
-        (Tab::Stream, "Стрим"),
-        (Tab::Hotkeys, "Клавиши"),
-        (Tab::Overlay, "Оверлей"),
-        (Tab::Plugins, "Плагины"),
-        (Tab::Account, "Аккаунт"),
+        (Tab::Account, Icon::User, "Мой аккаунт"),
+        (Tab::Notifications, Icon::Bell, "Уведомления"),
+        (Tab::Privacy, Icon::Lock, "Конфиденциальность"),
+        (Tab::Devices, Icon::Phone, "Устройства"),
+        (Tab::Chats, Icon::Chat, "Настройки чатов"),
+        (Tab::Voice, Icon::Mic, "Звук и голос"),
+        (Tab::Stream, Icon::Screen, "Стрим"),
+        (Tab::Hotkeys, Icon::Keyboard, "Клавиши"),
+        (Tab::Overlay, Icon::Expand, "Оверлей"),
+        (Tab::Plugins, Icon::Puzzle, "Плагины"),
+        (Tab::About, Icon::Info, "О программе"),
     ];
     let mobile = app().platform.with_untracked(|p| p.mobile);
     view! {
         <div class="settings">
             <nav role="tablist">
-                {tabs.into_iter().filter(|(t, _)| !(mobile && *t == Tab::Hotkeys)).map(|(this, name)| view! {
+                {tabs.into_iter().filter(|(t, ..)| !(mobile && *t == Tab::Hotkeys)).map(|(this, icon, name)| view! {
                     <button
                         role="tab"
                         class:selected=move || tab.get() == this
                         aria-selected=move || (tab.get() == this).to_string()
                         on:click=move |_| tab.set(this)
-                    >{name}</button>
+                    ><Glyph icon /> {name}</button>
                 }).collect_view()}
             </nav>
             <div class="settings-page">
                 {move || match tab.get() {
+                    Tab::Account => view! { <AccountTab /> }.into_any(),
+                    Tab::Notifications => view! { <NotificationsTab /> }.into_any(),
+                    Tab::Privacy => view! { <PrivacyTab /> }.into_any(),
+                    Tab::Devices => view! { <DevicesTab /> }.into_any(),
+                    Tab::Chats => view! { <ChatsTab /> }.into_any(),
                     Tab::Voice => view! { <VoiceTab /> }.into_any(),
                     Tab::Stream => view! { <StreamTab /> }.into_any(),
                     Tab::Hotkeys => view! { <HotkeysTab /> }.into_any(),
                     Tab::Overlay => view! { <OverlayTab /> }.into_any(),
                     Tab::Plugins => view! { <PluginsTab /> }.into_any(),
-                    Tab::Account => view! { <AccountTab /> }.into_any(),
+                    Tab::About => view! { <AboutTab /> }.into_any(),
                 }}
             </div>
         </div>
@@ -67,24 +76,8 @@ fn VoiceTab() -> impl IntoView {
     let gate_auto = flag(|p| p.gate_auto);
     view! {
         <MicTest />
-        <h3>"Микрофон"</h3>
-        <DeviceList
-            devices=Signal::derive(move || app.devices.get().inputs)
-            chosen=Signal::derive(move || app.settings.with(|s| s.audio.input.clone()))
-            on_choose=move |id| app.change(|s| s.audio.input = id)
-        />
-        <h3>"Наушники и колонки"</h3>
-        <DeviceList
-            devices=Signal::derive(move || app.devices.get().outputs)
-            chosen=Signal::derive(move || app.settings.with(|s| s.audio.output.clone()))
-            on_choose=move |id| app.change(|s| s.audio.output = id)
-        />
-        <Slider
-            label="Общая громкость"
-            value=Signal::derive(move || app.settings.with(|s| s.audio.output_volume))
-            min=0.0 max=2.0 step=0.05 format=percent
-            on_change=move |v| app.change(|s| s.audio.output_volume = v)
-        />
+        <Microphone />
+        <Speakers />
         <h3>"Пресет голоса"</h3>
         <PresetChips />
         <SavePreset />
@@ -400,55 +393,5 @@ fn PluginRow(plugin: PluginInfo) -> impl IntoView {
                 "Удалить"
             </button>
         </div>
-    }
-}
-
-#[component]
-fn AccountTab() -> impl IntoView {
-    let app = app();
-    view! {
-        {move || app.me().map(|me| view! {
-            <div class="account">
-                <crate::widgets::UserAvatar user=me.clone() />
-                <div>
-                    <strong>{me.name}</strong>
-                    {me.username.map(|name| view! { <small>"@" {name}</small> })}
-                </div>
-            </div>
-        })}
-        <p class="hint">
-            "Сессия и ключи API хранятся только на этом устройстве. Выход стирает сессию и загруженные файлы."
-        </p>
-        <button class="danger-button" on:click=move |_| {
-            app.fetch("log_out", json!({}), move |_: Value| app.dialog.set(None));
-        }>"Выйти из аккаунта"</button>
-        <h3>"Обновления"</h3>
-        <Toggle
-            label="Скачивать обновления автоматически"
-            value=Signal::derive(move || app.settings.with(|s| s.auto_update))
-            on_change=move |on| app.change(|s| s.auto_update = on)
-        />
-        <div class="buttons start">
-            <button class="secondary" on:click=move |_| {
-                app.fetch("check_update", json!({}), move |state: UpdateState| {
-                    if state == UpdateState::None {
-                        app.toast(false, "У вас последняя версия");
-                    }
-                });
-            }>"Проверить сейчас"</button>
-        </div>
-        <h3>"Что-то не работает?"</h3>
-        <div class="buttons start">
-            <button class="secondary" on:click=move |_| app.dialog.set(Some(Dialog::Report))>
-                "Сообщить о проблеме"
-            </button>
-        </div>
-        <p class="hint">
-            "TgDisco " {move || app.platform.get().version} " — неофициальный клиент Telegram с открытым кодом. "
-            <a href="#" on:click=move |event| {
-                event.prevent_default();
-                api::open_url("https://github.com/BooperFlow/TgDisco");
-            }>"Исходники на GitHub"</a>
-        </p>
     }
 }

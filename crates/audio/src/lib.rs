@@ -12,6 +12,7 @@ mod mixer;
 #[cfg(windows)]
 mod process_loopback;
 mod resample;
+mod voice_note;
 
 #[cfg(target_os = "android")]
 pub use android::list_devices;
@@ -21,6 +22,7 @@ pub use dsp::VoiceChain;
 pub use engine::{AudioCallbacks, AudioEngine};
 pub use mixer::Mixer;
 pub use resample::Resampler;
+pub use voice_note::{VoiceNote, encode as encode_voice_note};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 /// Сэмплов на канал в кадре 10 мс.

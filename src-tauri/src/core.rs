@@ -1,7 +1,7 @@
 //! Общее состояние приложения: вход, настройки, голос, плагины.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
@@ -9,20 +9,24 @@ use tauri::{AppHandle, Emitter};
 use tgd_shared::{AppEvent, AuthState, EVENT_NAME, PlatformInfo, Settings};
 use tgd_telegram::{ApiCredentials, Listeners, Telegram, explain};
 
+use crate::notify::Notifier;
 use crate::overlay;
 use crate::plugins::Plugins;
 use crate::store::{Store, builtin_api};
 use crate::update::Updates;
 use crate::voice::Voice;
 
+/// Окна может ещё не быть: на Android связь с Telegram поднимается раньше него.
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
 pub struct Core {
-    app: AppHandle,
     data_dir: PathBuf,
     cache_dir: PathBuf,
     pub store: Store,
     pub voice: Arc<Voice>,
     pub plugins: Plugins,
     pub updates: Updates,
+    pub notifier: Notifier,
     crashed: bool,
     telegram: Mutex<Option<Arc<Telegram>>>,
     auth: Mutex<AuthState>,
@@ -31,36 +35,37 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(
-        app: AppHandle,
-        data_dir: PathBuf,
-        cache_dir: PathBuf,
-        crashed: bool,
-    ) -> Result<Arc<Self>> {
+    pub fn new(data_dir: PathBuf, cache_dir: PathBuf, crashed: bool) -> Result<Arc<Self>> {
         let store = Store::open(data_dir.clone());
-        let emitter = app.clone();
-        let voice = Voice::new(&store.settings(), Arc::new(move |event| send(&emitter, &event)))?;
-        Ok(Arc::new(Self {
-            app,
+        let voice = Voice::new(&store.settings(), Arc::new(|event| send(&event)))?;
+        let core = Arc::new(Self {
             plugins: Plugins::new(&data_dir),
             data_dir,
             cache_dir,
             store,
             voice,
             updates: Updates::default(),
+            notifier: Notifier::default(),
             crashed,
             telegram: Mutex::default(),
             auth: Mutex::new(AuthState::Connecting),
             connecting: Default::default(),
-        }))
+        });
+        core.notifier.start(&core);
+        Ok(core)
     }
 
-    pub fn app(&self) -> &AppHandle {
-        &self.app
+    /// Появилось окно: события пойдут в него.
+    pub fn attach(&self, app: AppHandle) {
+        let _ = APP.set(app);
+    }
+
+    pub fn app(&self) -> Result<&AppHandle> {
+        APP.get().context("Окно TgDisco ещё не открыто")
     }
 
     pub fn emit(&self, event: AppEvent) {
-        send(&self.app, &event);
+        send(&event);
     }
 
     pub fn notice(&self, error: bool, text: impl Into<String>) {
@@ -92,6 +97,7 @@ impl Core {
     pub fn set_auth(&self, state: AuthState) -> AuthState {
         *self.auth.lock() = state.clone();
         self.emit(AppEvent::Auth(state.clone()));
+        self.notifier.settings_changed();
         state
     }
 
@@ -111,10 +117,15 @@ impl Core {
 
     async fn open(self: &Arc<Self>, api: ApiCredentials) -> Result<()> {
         self.close();
-        let app = self.app.clone();
+        let core = Arc::downgrade(self);
         let voice = Arc::downgrade(&self.voice);
         let listeners = Listeners {
-            app: Box::new(move |event| send(&app, &event)),
+            app: Box::new(move |event| {
+                if let Some(core) = core.upgrade() {
+                    core.notifier.observe(&event);
+                }
+                send(&event);
+            }),
             call: Box::new(move |signal| {
                 if let Some(voice) = voice.upgrade() {
                     voice.on_call_signal(signal);
@@ -169,11 +180,14 @@ impl Core {
         }
         #[cfg(not(target_os = "android"))]
         if new.hotkeys != old.hotkeys {
-            let failed = crate::hotkeys::apply(&self.app, self, &new.hotkeys);
+            let failed = crate::hotkeys::apply(self.app()?, self, &new.hotkeys);
             if !failed.is_empty() {
                 let keys = failed.join(", ");
                 self.notice(true, format!("Клавиши уже заняты другой программой: {keys}"));
             }
+        }
+        if new.notifications != old.notifications {
+            self.notifier.settings_changed();
         }
         if new != old {
             self.emit(AppEvent::SettingsChanged(new));
@@ -190,12 +204,12 @@ impl Core {
 
     #[cfg(not(target_os = "android"))]
     async fn show_overlay(&self, settings: &Settings) -> Result<()> {
-        let app = self.app.clone();
+        let app = self.app()?.clone();
         let overlay = settings.overlay.clone();
         let just_enabled = overlay.enabled && !self.store.settings().overlay.enabled;
         // Окна создаются только в главном потоке.
         let (done, wait) = tokio::sync::oneshot::channel();
-        self.app.run_on_main_thread(move || {
+        self.app()?.run_on_main_thread(move || {
             let _ = done.send(overlay::apply(&app, &overlay));
         })?;
         wait.await??;
@@ -249,7 +263,8 @@ impl Core {
     }
 }
 
-fn send(app: &AppHandle, event: &AppEvent) {
+fn send(event: &AppEvent) {
+    let Some(app) = APP.get() else { return };
     if let Err(error) = app.emit(EVENT_NAME, event) {
         tracing::warn!("событие не доставлено: {error}");
     }

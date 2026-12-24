@@ -7,7 +7,7 @@ use tgd_shared::{VideoSources, VoiceParticipant, VoiceStatus};
 
 use crate::api;
 use crate::chat::{BackButton, PluginPanels};
-use crate::state::{App, Dialog, app};
+use crate::state::{App, Dialog, Target, app};
 use crate::widgets::{Glyph, Icon, IconButton, Popover, Slider, UserAvatar, Video, percent};
 
 pub fn toggle_camera(app: App) {
@@ -122,6 +122,12 @@ fn TileView(tile: Tile, focused: RwSignal<Option<String>>) -> impl IntoView {
     let me = person.me;
     let stream = matches!(kind, TileKind::Stream(_));
     let volume = RwSignal::new(false);
+    let video = !matches!(kind, TileKind::Person);
+    let enlarge = move || {
+        let key = key.get_value();
+        focused.update(|f| *f = if f.as_ref() == Some(&key) { None } else { Some(key) });
+    };
+    let clicked = user.clone();
     let picture = match kind {
         TileKind::Person => view! { <UserAvatar user=user.clone() /> }.into_any(),
         // Чужой стрим тяжёлый, поэтому начинается только по желанию.
@@ -138,6 +144,17 @@ fn TileView(tile: Tile, focused: RwSignal<Option<String>>) -> impl IntoView {
             class:mirror=me && !stream
             class:focused=move || focused.get().is_some_and(|f| f == key.get_value())
             class:speaking=move || !stream && app.speaking.with(|s| s.contains(&id))
+            on:dblclick=move |_| {
+                if video {
+                    enlarge();
+                } else {
+                    app.dialog.set(Some(Dialog::Profile(id)));
+                }
+            }
+            on:contextmenu=move |event| {
+                let group = app.voice.with_untracked(|v| v.server_id);
+                app.show_menu(&event, Target::Person { user: clicked.clone(), group });
+            }
         >
             {picture}
             <footer>
@@ -145,14 +162,11 @@ fn TileView(tile: Tile, focused: RwSignal<Option<String>>) -> impl IntoView {
                 <span>{user.name}</span>
                 {stream.then(|| view! { <span class="on-air">"в эфире"</span> })}
             </footer>
-            <div class="tile-tools">
+            <div class="tile-tools" on:dblclick=|event| event.stop_propagation()>
                 {(!me).then(|| view! {
                     <IconButton icon=Icon::Speaker label="Громкость" on_press=move || volume.set(true) />
                 })}
-                <IconButton icon=Icon::Expand label="Увеличить" on_press=move || {
-                    let key = key.get_value();
-                    focused.update(|f| *f = if f.as_ref() == Some(&key) { None } else { Some(key) });
-                } />
+                <IconButton icon=Icon::Expand label="Увеличить" on_press=enlarge />
             </div>
             <Popover open=volume class="quick">
                 <Slider

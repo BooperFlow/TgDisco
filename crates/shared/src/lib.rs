@@ -2,15 +2,21 @@
 
 pub mod audio;
 pub mod chat;
+pub mod notify;
 pub mod overlay;
+pub mod people;
 pub mod plugin;
+pub mod stickers;
 pub mod update;
 pub mod voice;
 
 pub use audio::*;
 pub use chat::*;
+pub use notify::*;
 pub use overlay::*;
+pub use people::*;
 pub use plugin::*;
+pub use stickers::*;
 pub use update::*;
 pub use voice::*;
 
@@ -40,6 +46,23 @@ pub enum AppEvent {
         topic_id: Option<i32>,
         user_id: i64,
         name: String,
+    },
+    /// Прочитано — здесь или на другом устройстве; `unread` — сколько ещё осталось.
+    Read {
+        chat_id: i64,
+        topic_id: Option<i32>,
+        up_to: i32,
+        unread: i32,
+    },
+    MuteChanged {
+        chat_id: i64,
+        topic_id: Option<i32>,
+        muted: bool,
+    },
+    /// Нажали на уведомление: пора показать этот чат.
+    OpenChat {
+        chat_id: i64,
+        topic_id: Option<i32>,
     },
     UserStatus {
         user_id: i64,
@@ -76,6 +99,12 @@ pub struct Settings {
     /// Громкость конкретных людей, 1.0 = 100 %.
     pub user_volumes: BTreeMap<i64, f32>,
     pub overlay: OverlaySettings,
+    pub notifications: NotificationSettings,
+    /// Папки серверов в левой полосе, как в Discord. С папками Telegram не связаны.
+    pub folders: Vec<ServerFolder>,
+    /// Порядок серверов, если его меняли; пустой — как в Telegram, по свежести.
+    pub server_order: Vec<i64>,
+    pub appearance: Appearance,
     /// Включённые плагины и то, что им разрешил пользователь.
     pub plugins: BTreeMap<String, PluginGrant>,
     /// Скачивать новые версии самому; ставятся они всё равно по кнопке.
@@ -90,10 +119,43 @@ impl Default for Settings {
             stream: StreamQuality::P720F30,
             user_volumes: BTreeMap::new(),
             overlay: OverlaySettings::default(),
+            notifications: NotificationSettings::default(),
+            folders: Vec::new(),
+            server_order: Vec::new(),
+            appearance: Appearance::default(),
             plugins: BTreeMap::new(),
             auto_update: true,
         }
     }
+}
+
+/// Как выглядит переписка.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    /// Размер текста, 1.0 = обычный.
+    pub text_scale: f32,
+    /// Каждое сообщение в своём пузыре; иначе — сплошной лентой.
+    pub bubbles: bool,
+    /// Enter отправляет, Shift+Enter переносит строку; иначе наоборот — Ctrl+Enter отправляет.
+    pub enter_sends: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self { text_scale: 1.0, bubbles: true, enter_sends: true }
+    }
+}
+
+/// Папка серверов. Стоит там, где был первый из них.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServerFolder {
+    pub id: u32,
+    pub name: String,
+    /// Оттенок в градусах.
+    pub hue: u16,
+    pub open: bool,
+    pub servers: Vec<i64>,
 }
 
 /// Глобальные горячие клавиши в формате `Ctrl+Shift+M`; пустая строка — выключено.

@@ -31,6 +31,18 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = playVideo)]
     pub fn play_video(canvas: &web_sys::HtmlCanvasElement, key: &str) -> js_sys::Function;
+    #[wasm_bindgen(js_name = showSticker)]
+    fn js_show_sticker(
+        host: &web_sys::Element,
+        key: &str,
+        mime: &str,
+        on_fail: &JsValue,
+    ) -> js_sys::Function;
+    #[wasm_bindgen(js_name = whenVisible)]
+    fn js_when_visible(element: &web_sys::Element, then: &JsValue);
+    /// Узкое окно: список и чат показываются по очереди.
+    pub fn narrow() -> bool;
+    pub fn focused() -> bool;
     #[wasm_bindgen(js_name = windowLabel)]
     pub fn window_label() -> String;
     #[wasm_bindgen(js_name = openUrl)]
@@ -80,6 +92,21 @@ pub fn listen(name: &str, handler: impl FnMut(String) + 'static) {
 
 pub async fn media_url(key: &str, mime: &str) -> Result<String, String> {
     js_media_url(key, mime).await.map_err(message)?.as_string().ok_or_else(|| "нет данных".into())
+}
+
+/// Показывает стикер и возвращает функцию, которая его убирает.
+pub fn show_sticker(
+    host: &web_sys::Element,
+    key: &str,
+    mime: &str,
+    on_fail: impl FnOnce() + 'static,
+) -> js_sys::Function {
+    js_show_sticker(host, key, mime, &Closure::once_into_js(on_fail))
+}
+
+/// Зовёт один раз, когда элемент почти на экране.
+pub fn when_visible(element: &web_sys::Element, then: impl FnOnce() + 'static) {
+    js_when_visible(element, &Closure::once_into_js(then));
 }
 
 pub struct PickedFile {

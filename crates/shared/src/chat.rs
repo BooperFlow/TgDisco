@@ -42,6 +42,11 @@ pub struct Server {
     /// Можно ли создавать каналы и запускать голосовой чат.
     pub can_manage: bool,
     pub call_active: bool,
+    #[serde(default)]
+    pub muted: bool,
+    /// Архив Telegram: общий для всех устройств.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// Личный диалог.
@@ -51,6 +56,10 @@ pub struct DirectChat {
     pub user: User,
     pub unread: i32,
     pub last_message: String,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -68,6 +77,8 @@ pub struct TextChannel {
     pub unread: i32,
     pub mentions: i32,
     pub closed: bool,
+    #[serde(default)]
+    pub muted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,6 +112,12 @@ pub struct Message {
     pub date: i64,
     pub edited: bool,
     pub outgoing: bool,
+    /// Обращаются лично к нам: упоминание или ответ.
+    #[serde(default)]
+    pub mentioned: bool,
+    /// Автор попросил доставить без звука.
+    #[serde(default)]
+    pub silent: bool,
     pub reply_to: Option<ReplyPreview>,
     pub attachment: Option<Attachment>,
     pub reactions: Vec<Reaction>,
@@ -128,6 +145,10 @@ pub enum AttachmentKind {
     Photo,
     Video,
     Audio,
+    /// Голосовое сообщение.
+    Voice,
+    /// Видеосообщение в кружке.
+    Round,
     Sticker,
     File,
 }
@@ -140,6 +161,18 @@ pub struct Attachment {
     pub size: u64,
     pub width: Option<i32>,
     pub height: Option<i32>,
+    /// Длительность звука или видео, секунды.
+    #[serde(default)]
+    pub duration: Option<u32>,
+    /// Громкость голосового сообщения по столбикам, 0–31.
+    #[serde(default)]
+    pub waveform: Vec<u8>,
+    /// Ещё не прослушано: у чужих сообщений — нами, у своих — собеседником.
+    #[serde(default)]
+    pub unheard: bool,
+    /// Ключ маленькой картинки: кадр видео.
+    #[serde(default)]
+    pub preview: Option<String>,
     /// Ключ полного файла для команды `media`.
     pub key: String,
 }

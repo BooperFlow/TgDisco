@@ -3,7 +3,9 @@ mod commands;
 mod core;
 #[cfg(not(target_os = "android"))]
 mod hotkeys;
+mod notify;
 mod overlay;
+mod people;
 mod plugins;
 mod report;
 mod store;
@@ -11,8 +13,10 @@ mod update;
 mod video;
 mod voice;
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Once};
 
+use parking_lot::Mutex;
 use tauri::Manager;
 use tracing_subscriber::prelude::*;
 
@@ -36,15 +40,43 @@ fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
     }
 }
 
+fn start_logging() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "warn,tgdisco_lib=info,tgd_audio=info,tgd_calls=info".into());
+        tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter))
+            .with(report::ToJournal)
+            .init();
+        report::watch_panics();
+    });
+}
+
+/// Поднимает всё, кроме окна. На Android это делает само приложение ещё до окна — например,
+/// когда систему перезагрузили, — поэтому второй вызов возвращает уже готовое.
+fn boot(data: PathBuf, cache: PathBuf) -> anyhow::Result<Arc<Core>> {
+    static CORE: Mutex<Option<Arc<Core>>> = Mutex::new(None);
+    let mut slot = CORE.lock();
+    if let Some(core) = &*slot {
+        return Ok(core.clone());
+    }
+    start_logging();
+    let crashed = report::open(&data);
+    // Голосовому контроллеру при создании уже нужен рантайм.
+    let core = tauri::async_runtime::block_on(async { Core::new(data, cache, crashed) })?;
+    *slot = Some(core.clone());
+    #[cfg(target_os = "android")]
+    core.drive_overlay();
+    update::watch(&core);
+    let connecting = core.clone();
+    tauri::async_runtime::spawn(async move { connecting.connect().await });
+    Ok(core)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "warn,tgdisco_lib=info,tgd_audio=info,tgd_calls=info".into());
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter))
-        .with(report::ToJournal)
-        .init();
-    report::watch_panics();
+    start_logging();
 
     let context = tauri::generate_context!();
     #[cfg(target_os = "linux")]
@@ -62,35 +94,34 @@ pub fn run() {
         })
         .setup(|app| {
             let (data, cache) = (app.path().app_data_dir()?, app.path().app_cache_dir()?);
-            let crashed = report::open(&data);
-            let handle = app.handle().clone();
-            // Голосовому контроллеру при создании уже нужен рантайм.
-            let core = tauri::async_runtime::block_on(async {
-                Core::new(handle.clone(), data, cache, crashed)
-            })?;
+            let core = boot(data, cache)?;
+            core.attach(app.handle().clone());
             app.manage(core.clone());
-
-            let settings = core.store.settings();
             #[cfg(not(target_os = "android"))]
             {
+                let handle = app.handle().clone();
+                let settings = core.store.settings();
                 hotkeys::apply(&handle, &core, &settings.hotkeys);
                 if let Err(error) = overlay::apply(&handle, &settings.overlay) {
                     tracing::warn!("оверлей: {error:#}");
                 }
             }
-            #[cfg(target_os = "android")]
-            {
-                let _ = settings;
-                core.drive_overlay();
-            }
-            update::watch(&core);
-            tauri::async_runtime::spawn(async move { core.connect().await });
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Без главного окна оверлей держал бы приложение запущенным.
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                window.app_handle().exit(0);
+            // На Android окно приходит и уходит, а приложение остаётся на связи.
+            if cfg!(target_os = "android") || window.label() != "main" {
+                return;
+            }
+            match event {
+                // Без главного окна оверлей держал бы приложение запущенным.
+                tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
+                tauri::WindowEvent::Focused(focused) => {
+                    if let Some(core) = window.try_state::<Arc<Core>>() {
+                        core.notifier.set_visible(*focused);
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -115,6 +146,11 @@ pub fn run() {
             commands::delete_message,
             commands::react,
             commands::mark_read,
+            commands::viewing,
+            commands::requested_chat,
+            commands::mute_chat,
+            commands::background_allowed,
+            commands::allow_background,
             commands::typing,
             commands::members,
             commands::create_server,
@@ -151,6 +187,33 @@ pub fn run() {
             commands::check_update,
             commands::install_update,
             commands::report,
+            people::profile,
+            people::set_blocked,
+            people::blocked_people,
+            people::own_profile,
+            people::update_own_profile,
+            people::account_devices,
+            people::end_session,
+            people::privacy,
+            people::set_privacy,
+            people::group,
+            people::group_members,
+            people::rename_group,
+            people::describe_group,
+            people::set_group_photo,
+            people::set_group_permissions,
+            people::set_slow_mode,
+            people::set_forum,
+            people::remove_member,
+            people::set_admin,
+            people::set_archived,
+            people::sticker_sets,
+            people::sticker_set,
+            people::send_sticker,
+            people::start_voice_note,
+            people::cancel_voice_note,
+            people::send_voice_note,
+            people::mark_heard,
         ])
         .build(context)
         .expect("не удалось запустить TgDisco")

@@ -5,9 +5,13 @@ mod calls;
 mod chats;
 mod directory;
 mod error;
+mod groups;
 mod markup;
 mod media;
+mod notify;
+mod profiles;
 mod rooms;
+mod stickers;
 mod updates;
 
 use std::num::NonZeroU32;
@@ -27,6 +31,7 @@ use tgd_shared::AppEvent;
 
 pub use auth::{ApiCredentials, QrStep};
 pub use calls::{CallHandle, CallParticipant, JoinedCall, RemoteVideo, StreamPart};
+pub use chats::preview;
 pub use error::explain;
 pub use markup::parse as parse_markup;
 pub use updates::CallSignal;
@@ -47,6 +52,8 @@ pub struct Telegram {
     rooms: rooms::RoomBook,
     login: tokio::sync::Mutex<auth::LoginProgress>,
     call_cache: Mutex<calls::CallCache>,
+    rules: notify::Rules,
+    stickers: stickers::Shelf,
     /// Десятки аватаров сразу Telegram отклоняет, поэтому загрузки ждут очереди.
     downloads: tokio::sync::Semaphore,
     listeners: Arc<Listeners>,
@@ -97,6 +104,8 @@ impl Telegram {
             directory: Default::default(),
             login: Default::default(),
             call_cache: Default::default(),
+            rules: Default::default(),
+            stickers: Default::default(),
             downloads: tokio::sync::Semaphore::new(3),
             listeners: Arc::new(listeners),
             tasks: Mutex::new(vec![runner]),

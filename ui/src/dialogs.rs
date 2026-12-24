@@ -5,9 +5,11 @@ use serde_json::{Value, json};
 use tgd_shared::{PluginManifest, StreamQuality, VideoSource, VideoSources};
 
 use crate::api;
+use crate::media::Viewer;
+use crate::people::{GroupView, ProfileView};
 use crate::report::Report;
 use crate::settings::Settings;
-use crate::state::{App, Dialog, Place, app};
+use crate::state::{Action, App, Dialog, Place, Tab, app};
 use crate::widgets::{Icon, IconButton};
 
 #[component]
@@ -39,8 +41,17 @@ pub fn Dialogs() -> impl IntoView {
                 Dialog::Report => {
                     ("Сообщить о проблеме", "", view! { <Report /> }.into_any())
                 }
-                Dialog::Picture { key, mime } => {
-                    ("Фото", "picture-dialog", view! { <Picture key mime /> }.into_any())
+                // Просмотр занимает всё окно и рамка ему не нужна.
+                Dialog::Viewer { id, attachment } => {
+                    return view! { <Viewer id attachment /> }.into_any();
+                }
+                Dialog::Profile(id) => ("Профиль", "card", view! { <ProfileView id /> }.into_any()),
+                Dialog::Group(id) => {
+                    ("Настройки группы", "card", view! { <GroupView id /> }.into_any())
+                }
+                Dialog::Folder(id) => ("Папка", "", view! { <FolderForm id /> }.into_any()),
+                Dialog::Confirm(action) => {
+                    (question(&action), "", view! { <Confirm action /> }.into_any())
                 }
             };
             view! {
@@ -60,6 +71,7 @@ pub fn Dialogs() -> impl IntoView {
                     </section>
                 </div>
             }
+            .into_any()
         })
     }
 }
@@ -307,31 +319,116 @@ fn plugins_tab() -> Dialog {
     Dialog::Settings(crate::state::Tab::Plugins)
 }
 
+fn question(action: &Action) -> &'static str {
+    match action {
+        Action::Leave { .. } => "Выйти из группы?",
+        Action::Remove { ban: false, .. } => "Удалить из группы?",
+        Action::Remove { ban: true, .. } => "Заблокировать в группе?",
+        Action::Block(_) => "Заблокировать?",
+        Action::EndSession(Some(_)) => "Завершить сеанс?",
+        Action::EndSession(None) => "Завершить остальные сеансы?",
+        Action::LogOut => "Выйти из аккаунта?",
+    }
+}
+
 #[component]
-fn Picture(key: String, mime: String) -> impl IntoView {
+fn Confirm(action: Action) -> impl IntoView {
     let app = app();
-    let url = RwSignal::new(None::<String>);
-    let (load_key, load_mime) = (key.clone(), mime.clone());
-    spawn_local(async move {
-        match api::media_url(&load_key, &load_mime).await {
-            Ok(loaded) => {
-                url.try_set(Some(loaded));
-            }
-            Err(error) => app.toast(true, error),
+    let busy = RwSignal::new(false);
+    let (text, label) = match &action {
+        Action::Leave { title, .. } => {
+            (format!("Вы выйдете из «{title}». Вернуться можно будет по приглашению."), "Выйти")
         }
-    });
-    let extension = mime.rsplit('/').next().map(|e| if e == "jpeg" { "jpg" } else { e }.to_owned());
-    let name = format!("photo.{}", extension.unwrap_or_default());
+        Action::Remove { user, ban: false, .. } => (
+            format!("{} больше не будет в группе, но сможет вернуться по ссылке.", user.name),
+            "Удалить",
+        ),
+        Action::Remove { user, ban: true, .. } => (
+            format!("{} не сможет вернуться, пока запрет не снимут в Telegram.", user.name),
+            "Заблокировать",
+        ),
+        Action::Block(user) => {
+            (format!("{} не сможет писать вам и звонить.", user.name), "Заблокировать")
+        }
+        Action::EndSession(Some(device)) => (
+            format!("{} на «{}» выйдет из вашего аккаунта.", device.app, device.device),
+            "Завершить",
+        ),
+        Action::EndSession(None) => (
+            "Все устройства, кроме этого, выйдут из вашего аккаунта, в том числе сам Telegram."
+                .into(),
+            "Завершить",
+        ),
+        Action::LogOut => {
+            ("С этого устройства сотрутся сессия и загруженные файлы.".into(), "Выйти")
+        }
+    };
+    let run = move |_| match action.clone() {
+        Action::Leave { id, .. } => {
+            finish(app, busy, "leave_server", json!({ "serverId": id }), move |_: Value| {
+                app.go(Place::Home);
+                app.reload();
+            });
+        }
+        Action::Remove { group, user, ban } => {
+            let args = json!({ "id": group, "userId": user.id, "ban": ban });
+            finish(app, busy, "remove_member", args, move |_: Value| {
+                app.members.update(|members| members.retain(|m| m.id != user.id));
+            });
+        }
+        Action::Block(user) => {
+            let args = json!({ "userId": user.id, "blocked": true });
+            finish(app, busy, "set_blocked", args, |_: Value| {});
+        }
+        Action::EndSession(device) => {
+            let args = json!({ "id": device.map(|d| d.id) });
+            finish(app, busy, "end_session", args, move |_: Value| {
+                app.dialog.set(Some(Dialog::Settings(Tab::Devices)));
+            });
+        }
+        Action::LogOut => finish(app, busy, "log_out", json!({}), |_: Value| {}),
+    };
     view! {
-        {move || match url.get() {
-            Some(url) => view! { <img src=url alt="Фото" /> }.into_any(),
-            None => view! { <div class="spinner"></div> }.into_any(),
-        }}
+        <p>{text}</p>
         <div class="buttons">
-            <button class="secondary" on:click=move |_| {
-                let args = json!({ "key": key, "name": name });
-                app.fetch("save_media", args, move |path: String| app.toast(false, format!("Сохранено: {path}")));
-            }>"Сохранить"</button>
+            <button class="secondary" on:click=move |_| app.dialog.set(None)>"Отмена"</button>
+            <button class="danger-button" disabled=move || busy.get() on:click=run>{label}</button>
         </div>
+    }
+}
+
+#[component]
+fn FolderForm(id: u32) -> impl IntoView {
+    const HUES: [u16; 8] = [170, 210, 250, 290, 330, 10, 40, 90];
+    let app = app();
+    let folder = app.settings.with_untracked(|s| s.folders.iter().find(|f| f.id == id).cloned());
+    let name = RwSignal::new(folder.as_ref().map(|f| f.name.clone()).unwrap_or_default());
+    let hue = RwSignal::new(folder.map_or(HUES[0], |f| f.hue));
+    view! {
+        <form on:submit=move |event| {
+            event.prevent_default();
+            app.change(|s| {
+                if let Some(folder) = s.folders.iter_mut().find(|f| f.id == id) {
+                    folder.name = name.get_untracked().trim().into();
+                    folder.hue = hue.get_untracked();
+                }
+            });
+            app.dialog.set(None);
+        }>
+            <label>"Название" <input autofocus maxlength="32" placeholder="Например, Игры" bind:value=name /></label>
+            <div class="hues">
+                {HUES.map(|choice| view! {
+                    <button
+                        type="button"
+                        aria-label=format!("Цвет {choice}")
+                        style=format!("--hue:{choice}")
+                        class:selected=move || hue.get() == choice
+                        on:click=move |_| hue.set(choice)
+                    ></button>
+                }).collect_view()}
+            </div>
+            <p class="hint">"Папки есть только на этом устройстве и с папками Telegram не связаны. Серверы можно перетаскивать друг на друга или добавлять через меню."</p>
+            <button>"Готово"</button>
+        </form>
     }
 }

@@ -15,22 +15,22 @@ use tgd_telegram::{ApiCredentials, QrStep, explain};
 
 use crate::core::Core;
 
-type Shared<'a> = State<'a, Arc<Core>>;
-type Answer<T> = Result<T, String>;
+pub(crate) type Shared<'a> = State<'a, Arc<Core>>;
+pub(crate) type Answer<T> = Result<T, String>;
 
-fn text(error: anyhow::Error) -> String {
+pub(crate) fn text(error: anyhow::Error) -> String {
     tracing::warn!("{error:#}");
     explain(&error)
 }
 
 /// Тяжёлая синхронная работа не должна занимать потоки рантайма.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> Answer<T> {
     tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?.map_err(text)
 }
 
-fn body(request: &Request<'_>) -> Answer<Vec<u8>> {
+pub(crate) fn body(request: &Request<'_>) -> Answer<Vec<u8>> {
     match request.body() {
         InvokeBody::Raw(data) => Ok(data.clone()),
         // Android передаёт двоичные данные массивом чисел.
@@ -40,7 +40,7 @@ fn body(request: &Request<'_>) -> Answer<Vec<u8>> {
     }
 }
 
-fn header(request: &Request<'_>, name: &str) -> Option<String> {
+pub(crate) fn header(request: &Request<'_>, name: &str) -> Option<String> {
     let value = request.headers().get(name)?.to_str().ok()?;
     Some(percent_encoding::percent_decode_str(value).decode_utf8_lossy().into_owned())
 }
@@ -218,7 +218,42 @@ pub async fn mark_read(
     topic_id: Option<i32>,
     up_to: i32,
 ) -> Answer<()> {
+    core.notifier.read((chat_id, topic_id), up_to);
     core.telegram().map_err(text)?.mark_read(chat_id, topic_id, up_to).await.map_err(text)
+}
+
+/// Какой чат сейчас открыт: о нём, пока окно на виду, уведомлять незачем.
+#[tauri::command]
+pub fn viewing(core: Shared<'_>, chat_id: Option<i64>, topic_id: Option<i32>) {
+    core.notifier.set_viewing(chat_id.map(|chat| (chat, topic_id)));
+}
+
+/// Чат, который попросили открыть уведомлением, пока интерфейс ещё не загрузился.
+#[tauri::command]
+pub fn requested_chat(core: Shared<'_>) -> Option<(i64, Option<i32>)> {
+    core.notifier.take_requested()
+}
+
+/// `seconds`: 0 — вернуть уведомления, без значения — заглушить насовсем.
+#[tauri::command]
+pub async fn mute_chat(
+    core: Shared<'_>,
+    chat_id: i64,
+    topic_id: Option<i32>,
+    seconds: Option<i32>,
+) -> Answer<bool> {
+    core.telegram().map_err(text)?.mute(chat_id, topic_id, seconds).await.map_err(text)
+}
+
+/// Не усыпит ли телефон связь, пока приложение закрыто.
+#[tauri::command]
+pub async fn background_allowed() -> Answer<bool> {
+    crate::notify::background_allowed().await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn allow_background() -> Answer<bool> {
+    crate::notify::allow_background().await.map_err(text)
 }
 
 #[tauri::command]
@@ -279,14 +314,20 @@ pub async fn save_media(core: Shared<'_>, key: String, name: String) -> Answer<S
     let telegram = core.telegram().map_err(text)?;
     #[cfg(not(target_os = "android"))]
     {
-        let folder = core.app().path().download_dir().map_err(|e| e.to_string())?;
+        let folder = core.app().map_err(text)?.path().download_dir().map_err(|e| e.to_string())?;
         let path = telegram.save_media(&key, &name, folder).await.map_err(text)?;
         Ok(path.display().to_string())
     }
     // В общие «Загрузки» Android пускает только через свой каталог файлов.
     #[cfg(target_os = "android")]
     {
-        let folder = core.app().path().app_cache_dir().map_err(|e| e.to_string())?.join("save");
+        let folder = core
+            .app()
+            .map_err(text)?
+            .path()
+            .app_cache_dir()
+            .map_err(|e| e.to_string())?
+            .join("save");
         let path = telegram.save_media(&key, &name, folder).await.map_err(text)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let saved = tgd_calls::platform::save_download(path.display().to_string(), name)
@@ -464,7 +505,7 @@ pub async fn remove_plugin(core: Shared<'_>, id: String) -> Answer<()> {
 pub async fn open_plugins_folder(core: Shared<'_>) -> Answer<()> {
     use tauri_plugin_opener::OpenerExt;
     let folder = core.plugins.folder().map_err(text)?.display().to_string();
-    core.app().opener().open_path(folder, None::<&str>).map_err(|e| e.to_string())
+    core.app().map_err(text)?.opener().open_path(folder, None::<&str>).map_err(|e| e.to_string())
 }
 
 /// Вызов от имени плагина. Право проверяется здесь, а не в интерфейсе.

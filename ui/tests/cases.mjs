@@ -76,6 +76,168 @@ export default {
     assert.equal((await page.called("edit_message"))[0].content, "исправлено");
   },
 
+  "голосовые: волна, прослушивание, запись и отмена": async (page, assert) => {
+    await enter(page);
+    assert.equal(await page.run(`document.querySelectorAll(".sound.voice .wave i").length`), 50);
+    assert.equal(await page.text(".sound.voice small"), "0:02");
+    assert.equal(await page.run(`!!document.querySelector(".unheard")`), true);
+    await page.run(`void (HTMLMediaElement.prototype.play = function () { this.dispatchEvent(new Event("play")); return Promise.resolve(); })`);
+    await page.click(".sound.voice .round-button");
+    await page.until(`document.querySelector(".sound.voice audio").readyState > 0`, "звук загружен");
+    await page.until(`!!document.querySelector(".sound.voice [aria-label='Пауза']")`);
+    assert.equal(await page.run(`!!document.querySelector(".unheard")`), false);
+    assert.equal((await page.called("mark_heard")).length, 1);
+    await page.run(`(() => { const w = document.querySelector(".wave"); const r = w.getBoundingClientRect(); w.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 5 })); })()`);
+    await page.until(`Math.abs(document.querySelectorAll(".sound.voice .wave i.done").length - 25) < 3`, "перемотка по волне");
+    await page.click("[aria-label='Записать голосовое']");
+    await page.until(`document.querySelector(".record-time")?.innerText === "0:00"`);
+    await page.run(`void mock.emit("mic_level", { input: 0.5, output: 0.6, open: true })`);
+    await page.shot("recording");
+    await page.click("[aria-label='Отменить запись']");
+    await page.until(`!document.querySelector(".recorder")`);
+    assert.equal((await page.called("cancel_voice_note")).length, 1);
+    await page.click("[aria-label='Записать голосовое']");
+    await page.until(`document.querySelector(".record-time")?.innerText === "0:00"`);
+    const before = await page.run(`document.querySelectorAll(".sound.voice").length`);
+    await page.click("[aria-label='Отправить голосовое']");
+    await page.until(`document.querySelectorAll(".sound.voice").length === ${before + 1}`);
+    assert.deepEqual(await page.called("send_voice_note"), [{ chatId: -1001, topicId: 1, replyTo: null }]);
+    assert.equal((await page.called("cancel_voice_note")).length, 1, "отправленная запись не отменяется");
+    assert.equal(await page.run(`!!document.querySelector(".recorder")`), false);
+  },
+
+  "стикеры: анимация, запасной эмодзи, панель и отправка": async (page, assert) => {
+    await enter(page);
+    await page.until(`!!document.querySelector(".sticker canvas")`, "анимация");
+    const painted = `(() => { const c = document.querySelector(".sticker canvas"); const d = c.getContext("2d").getImageData(c.width >> 1, c.height >> 1, 1, 1).data; return d[0] > 200 && d[2] < 80 && d[3] === 255; })()`;
+    await page.run(`void document.querySelector(".sticker").scrollIntoView()`);
+    await page.until(painted, "оранжевый квадрат посередине");
+    assert.equal(await page.run(`[...document.querySelectorAll(".text.big")].some((e) => e.innerText === "🦊")`), true);
+    await page.click("[aria-label='Стикеры']");
+    await page.until(`document.querySelectorAll(".sticker-grid button").length === 24`, "пустые «Недавние» пропускаются");
+    assert.equal(await page.text(".sticker-tabs .selected"), "Коты");
+    await page.until(`!!document.querySelector(".sticker-grid img")`);
+    await page.shot("sticker-panel");
+    await page.click(".sticker-grid button");
+    await page.until(`window.mock.calls.some(([n]) => n === "send_sticker")`);
+    assert.deepEqual((await page.called("send_sticker"))[0], { chatId: -1001, topicId: 1, replyTo: null, id: "9007199254740910" });
+    assert.equal(await page.run(`!!document.querySelector(".sticker-panel")`), false);
+  },
+
+  "фото: просмотр, увеличение двойным кликом, листание, закрытие": async (page, assert) => {
+    await enter(page);
+    await page.click(".message .picture");
+    await page.until(`document.querySelector(".viewer img")?.naturalWidth > 0`);
+    await page.shot("viewer");
+    await page.run(`void document.querySelector(".viewer img").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+    await page.until(`document.querySelector(".viewer img").classList.contains("zoomed")`);
+    assert.equal(await page.run(`!!document.querySelector("[aria-label='Предыдущее']")`), false);
+    await page.run(`void window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }))`);
+    await page.until(`!!document.querySelector(".viewer video")`);
+    assert.equal(await page.run(`document.querySelector(".viewer video").controls`), false, "без встроенного полноэкранного режима");
+    await page.click(".viewer [aria-label='Закрыть']");
+    await page.until(`!document.querySelector(".viewer")`);
+  },
+
+  "профиль: из участников, из чата, из голоса; блокировка спрашивает": async (page, assert) => {
+    await enter(page);
+    const close = async () => {
+      await page.click(".dialog [aria-label='Закрыть']");
+      await page.until(`!document.querySelector(".dialog")`);
+    };
+    await page.click(".members .member", "Костя");
+    await page.until(`document.querySelector(".profile-head")?.innerText.includes("Костя")`);
+    assert.match(await page.text(".facts"), /\+7 900 000-00-00[^]*О себе[^]*@kostya/);
+    await page.shot("profile");
+    await close();
+    await page.click(".message .author", "Лена");
+    await page.until(`document.querySelector(".profile-head")?.innerText.includes("Лена")`);
+    await close();
+    await page.click(".voice-person", "Марат");
+    await page.until(`document.querySelector(".profile-head")?.innerText.includes("Марат")`);
+    assert.match(await page.text(".profile-head"), /был\(а\) в сети/);
+    await page.click(".fact.danger", "Заблокировать");
+    await page.until(`document.querySelector(".dialog h1").innerText === "Заблокировать?"`);
+    assert.deepEqual(await page.called("set_blocked"), []);
+    await page.click(".dialog .danger-button");
+    await page.until(`window.mock.calls.some(([n]) => n === "set_blocked")`);
+    assert.deepEqual(await page.called("set_blocked"), [{ userId: 4, blocked: true }]);
+  },
+
+  "группа: настройки, права, участники": async (page, assert) => {
+    await enter(page);
+    await page.run(`void document.querySelector(".rail-item:not(.home)").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+    await page.until(`document.querySelectorAll(".group-members .member").length === 5`);
+    await page.shot("group");
+    await page.run(`(() => { const e = document.querySelector(".dialog form input"); e.value = "Ночные катки"; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await page.click(".dialog form button", "Сохранить");
+    await page.until(`window.mock.calls.some(([n]) => n === "rename_group")`);
+    assert.deepEqual(await page.called("rename_group"), [{ id: -1001, title: "Ночные катки" }]);
+    assert.deepEqual(await page.called("describe_group"), [], "описание не меняли");
+    await page.click(".dialog summary");
+    await page.run(`void [...document.querySelectorAll(".dialog .row")].find((e) => e.innerText.includes("стикеры")).querySelector("input").click()`);
+    await page.until(`window.mock.calls.some(([n]) => n === "set_group_permissions")`);
+    const [{ permissions }] = await page.called("set_group_permissions");
+    assert.deepEqual([permissions.stickers, permissions.media, permissions.pin], [false, true, false]);
+    await page.click(".group-members .link", "Снять админа");
+    await page.until(`window.mock.calls.some(([n, a]) => n === "set_admin" && a.admin === false && a.userId === 2)`);
+    await page.click(".group-members .link.danger", "Удалить");
+    await page.click(".dialog .danger-button");
+    await page.until(`window.mock.calls.some(([n]) => n === "remove_member")`);
+    await page.click(".server-menu");
+    await page.click(".popover button", "Настройки группы");
+    await page.until(`document.querySelector(".dialog h1")?.innerText === "Настройки группы"`);
+  },
+
+  "папки: перетаскивание, имя, сворачивание; архив отдельно": async (page, assert) => {
+    await enter(page);
+    const names = `[...document.querySelectorAll(".rail > .rail-item[title], .rail .folder")].filter((e) => !e.matches(".home, .add")).map((e) => e.title || "папка")`;
+    assert.deepEqual(await page.run(names), ["Вечерние катки", "Музыканты", "Rust по-русски"]);
+    const drag = (from, to, part) => page.run(`(() => {
+      const [a, b] = [${JSON.stringify(from)}, ${JSON.stringify(to)}].map((t) => document.querySelector('.rail [title="' + t + '"]'));
+      const r = b.getBoundingClientRect();
+      const event = (type) => new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer(), clientX: r.left + 5, clientY: r.top + r.height * ${part} });
+      a.dispatchEvent(event("dragstart")); b.dispatchEvent(event("dragover")); b.dispatchEvent(event("drop")); a.dispatchEvent(event("dragend"));
+    })()`);
+    await drag("Rust по-русски", "Вечерние катки", 0.1);
+    await page.until(`(${names})[0] === "Rust по-русски"`, "порядок");
+    await drag("Музыканты", "Вечерние катки", 0.5);
+    await page.until(`document.querySelectorAll(".folder.open > .rail-item").length === 3`, "папка с двумя серверами");
+    await page.shot("folders");
+    await page.run(`void document.querySelector(".folder-button").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 80, clientY: 200 }))`);
+    await page.click(".context-menu button", "Название");
+    await page.until(`!!document.querySelector(".hues")`);
+    await page.run(`(() => { const e = document.querySelector(".dialog form input"); e.value = "Игры"; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await page.click(".dialog form > button");
+    await page.click(".folder-button");
+    await page.until(`document.querySelectorAll(".folder .rail-item").length === 1 && document.querySelector(".folder-button").title === "Игры"`);
+    await page.until(`mock.state.settings.folders[0]?.name === "Игры" && !mock.state.settings.folders[0].open`);
+    assert.deepEqual(await page.run(`mock.state.settings.folders[0].servers`), [-1001, -1004]);
+    await page.click(".rail-item[title='Архив']");
+    await page.until(`document.querySelector(".sidebar").innerText.includes("Старый клан")`);
+    await page.run(`void document.querySelector(".sidebar .direct").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 100, clientY: 100 }))`);
+    await page.click(".context-menu button", "Вернуть из архива");
+    await page.until(`document.querySelector(".rail [title='Старый клан']") !== null`);
+    assert.deepEqual(await page.called("set_archived"), [{ chatId: -1003, archived: false }]);
+  },
+
+  "уведомления: заглушить канал, прочитать на другом устройстве, открыть по нажатию": async (page, assert) => {
+    await enter(page);
+    assert.deepEqual((await page.called("viewing")).at(-1), { chatId: -1001, topicId: 1 });
+    await page.click(".main-title [aria-label='Уведомления']");
+    await page.click(".popover button", "На 8 часов");
+    await page.until(`!!document.querySelector(".channel.muted")`);
+    assert.deepEqual(await page.called("mute_chat"), [{ chatId: -1001, topicId: 1, seconds: 28800 }]);
+    const clips = `[...document.querySelectorAll(".channel")].find((e) => e.innerText.includes("клипы"))`;
+    assert.equal(await page.run(`!!${clips}.querySelector(".badge")`), true);
+    await page.run(`void mock.emit("read", { chat_id: -1001, topic_id: 7, up_to: 500, unread: 0 })`);
+    await page.until(`!${clips}.querySelector(".badge")`, "счётчик погас");
+    await page.run(`void mock.emit("open_chat", { chat_id: -1001, topic_id: 7 })`);
+    await page.until(`document.querySelector(".main-title").innerText.includes("клипы")`);
+    await page.run(`void mock.emit("open_chat", { chat_id: 2, topic_id: null })`);
+    await page.until(`document.querySelector(".main-title").innerText.includes("Костя")`);
+  },
+
   "голос: вход, сцена, видео в правильных цветах": async (page, assert) => {
     await enter(page);
     await page.until(`document.querySelectorAll(".voice-person").length === 2`, "кто сидит в чужом канале");
@@ -98,7 +260,12 @@ export default {
     await enter(page);
     await page.click(".split-arrow");
     await page.shot("quick-input");
-    await page.click(".popover .devices button", "Встроенный");
+    // Firefox не отдаёт видимый текст закрытого списка, поэтому читаем сами варианты.
+    assert.match(
+      await page.run(`document.querySelector(".popover .device select").textContent`),
+      /Как в системе \(Fifine USB Microphone\)/,
+    );
+    await page.run(`(() => { const e = document.querySelector(".popover .device select"); e.value = "web"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     await page.click(".popover .chips button", "Шумное место");
     await page.until(`window.mock.calls.some(([n]) => n === "update_settings")`);
     await page.until(`mock.state.settings.audio.input === "web" && mock.state.settings.audio.processing.noise === "maximum"`);
@@ -108,7 +275,7 @@ export default {
   "настройки: все вкладки, оверлей, горячая клавиша": async (page, assert) => {
     await enter(page);
     await page.click("[aria-label='Настройки']");
-    for (const tab of ["Голос", "Стрим", "Клавиши", "Оверлей", "Плагины", "Аккаунт"]) {
+    for (const tab of ["Мой аккаунт", "Уведомления", "Конфиденциальность", "Устройства", "Настройки чатов", "Звук и голос", "Стрим", "Клавиши", "Оверлей", "Плагины", "О программе"]) {
       await page.click(".settings nav button", tab);
       await page.shot(`settings-${tab}`);
     }
@@ -162,13 +329,13 @@ export default {
     await page.until(`!!document.querySelector(".message .picture")`);
     const back = () => page.run(`!window.dispatchEvent(new CustomEvent("tgd-back", { cancelable: true }))`);
     await page.click(".message .picture");
-    await page.until(`!!document.querySelector(".dialog-back")`);
+    await page.until(`!!document.querySelector(".viewer")`);
     assert.equal(await back(), true);
-    await page.until(`!document.querySelector(".dialog-back")`);
+    await page.until(`!document.querySelector(".viewer")`);
     assert.equal(await page.run(`document.querySelector(".shell").classList.contains("detail")`), true);
     assert.equal(await back(), true);
     await page.until(`!document.querySelector(".shell").classList.contains("detail")`);
-    await page.click("[title='Куда выводить звук']");
+    await page.click(".split-arrow");
     await page.until(`!!document.querySelector(".popover")`);
     assert.equal(await back(), true, "сначала закрывается меню");
     await page.until(`!document.querySelector(".popover")`);
@@ -193,9 +360,9 @@ export default {
 
   "меню: Esc закрывает только его, а не окно под ним": async (page, assert) => {
     await enter(page);
-    assert.deepEqual(await page.run(`[...document.querySelectorAll(".rail-item:not(.home):not(.add)")].map((e) => [e.classList.contains("unread"), e.querySelector(".badge")?.innerText ?? null])`), [[true, null], [true, "1"]]);
+    assert.deepEqual(await page.run(`[...document.querySelectorAll(".rail-item:not(.home):not(.add)")].map((e) => [e.classList.contains("unread"), e.querySelector(".badge")?.innerText ?? null])`), [[true, null], [false, null], [true, "1"]]);
     const escape = () => page.run(`void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
-    await page.click("[title='Микрофон и шумодав']");
+    await page.click(".split-arrow");
     await page.until(`!!document.querySelector(".popover")`);
     await escape();
     await page.until(`!document.querySelector(".popover")`);

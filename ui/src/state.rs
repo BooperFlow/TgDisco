@@ -14,6 +14,7 @@ use crate::api;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     Home,
+    Archive,
     Server(i64),
 }
 
@@ -47,12 +48,51 @@ pub enum Screen {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    Account,
+    Notifications,
+    Privacy,
+    Devices,
+    Chats,
     Voice,
     Stream,
     Hotkeys,
     Overlay,
     Plugins,
-    Account,
+    About,
+}
+
+/// То, что нельзя вернуть одним нажатием: сначала спрашиваем.
+#[derive(Clone, PartialEq)]
+pub enum Action {
+    Leave {
+        id: i64,
+        title: String,
+    },
+    Remove {
+        group: i64,
+        user: User,
+        ban: bool,
+    },
+    Block(User),
+    /// `None` — все сеансы, кроме этого.
+    EndSession(Option<Device>),
+    LogOut,
+}
+
+/// На чём открыли контекстное меню.
+#[derive(Clone, PartialEq)]
+pub enum Target {
+    Server(i64),
+    Folder(u32),
+    Direct(i64),
+    Person { user: User, group: Option<i64> },
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Menu {
+    pub x: i32,
+    pub y: i32,
+    pub target: Target,
 }
 
 #[derive(Clone, PartialEq)]
@@ -67,10 +107,15 @@ pub enum Dialog {
     Settings(Tab),
     ApprovePlugin(PluginManifest),
     Report,
-    Picture {
-        key: String,
-        mime: String,
+    /// Фото или видео во всё окно; `id` — сообщение, чтобы листать соседние.
+    Viewer {
+        id: i32,
+        attachment: Attachment,
     },
+    Profile(i64),
+    Group(i64),
+    Folder(u32),
+    Confirm(Action),
 }
 
 #[derive(Clone, PartialEq)]
@@ -118,6 +163,11 @@ pub struct App {
     pub panel: RwSignal<Option<String>>,
     /// Открытое всплывающее меню: его первым закрывают Esc и «Назад».
     pub menu: RwSignal<Option<RwSignal<bool>>>,
+    pub context: RwSignal<Option<Menu>>,
+    /// Ключ голосового или трека, который сейчас звучит: одновременно играет один.
+    pub playing: RwSignal<Option<String>>,
+    /// Тема, которую надо открыть, как только загрузятся каналы сервера.
+    wanted: RwSignal<Option<Option<i32>>>,
     pub update: RwSignal<UpdateState>,
     pub dialog: RwSignal<Option<Dialog>>,
     pub toasts: RwSignal<Vec<Toast>>,
@@ -162,6 +212,9 @@ impl App {
             commands: RwSignal::default(),
             panel: RwSignal::new(None),
             menu: RwSignal::new(None),
+            context: RwSignal::new(None),
+            playing: RwSignal::new(None),
+            wanted: RwSignal::new(None),
             update: RwSignal::new(UpdateState::None),
             dialog: RwSignal::new(None),
             toasts: RwSignal::default(),
@@ -190,6 +243,25 @@ impl App {
         self.load_plugins();
         self.fetch("update_state", json!({}), move |state| self.update.set(state));
         set_interval(move || self.poll_presence(), Duration::from_secs(10));
+        // Бэкенду надо знать, что сейчас перед глазами: об этом чате он не уведомляет.
+        Effect::new(move |_| {
+            let hidden = api::narrow() && !self.detail_open.get();
+            let chat = match self.screen.get() {
+                Screen::Chat(chat) if !hidden => Some(chat),
+                _ => None,
+            };
+            let (chat_id, topic_id) = chat.map_or((None, None), |c| (Some(c.chat_id), c.topic_id));
+            spawn_local(async move {
+                let args = json!({ "chatId": chat_id, "topicId": topic_id });
+                let _ = api::call::<Value>("viewing", args).await;
+            });
+        });
+        let _ = window_event_listener(leptos::ev::focus, move |_| {
+            // Сообщения, пришедшие, пока окно было в стороне, прочитаны только теперь.
+            if matches!(self.screen.get_untracked(), Screen::Chat(_)) && self.visible_chat() {
+                self.read();
+            }
+        });
     }
 
     // ------------------------------------------------------------ помощники
@@ -230,12 +302,22 @@ impl App {
 
     /// Закрывает всплывающее меню, если оно открыто.
     pub fn close_menu(self) -> bool {
+        if self.context.with_untracked(Option::is_some) {
+            self.context.set(None);
+            return true;
+        }
         let menu = self.menu.get_untracked();
         if let Some(open) = menu {
             open.try_set(false);
             self.menu.set(None);
         }
         menu.is_some()
+    }
+
+    pub fn show_menu(self, event: &web_sys::MouseEvent, target: Target) {
+        event.prevent_default();
+        event.stop_propagation();
+        self.context.set(Some(Menu { x: event.client_x(), y: event.client_y(), target }));
     }
 
     pub fn copy(self, text: String) {
@@ -316,7 +398,10 @@ impl App {
                         Ok(overview) => self.overview.set(overview),
                         Err(error) => self.toast(true, error),
                     }
-                    self.loaded.set(true);
+                    if !self.loaded.get_untracked() {
+                        self.loaded.set(true);
+                        self.open_requested().await;
+                    }
                 });
             },
             Duration::from_millis(delay),
@@ -347,7 +432,16 @@ impl App {
             if self.place.get_untracked() != Place::Server(server_id) {
                 return;
             }
-            let first = new.text.first().cloned();
+            let wanted = self.wanted.get_untracked();
+            self.wanted.set(None);
+            let first = match wanted {
+                Some(topic) => new
+                    .text
+                    .iter()
+                    .find(|c| c.topic_id.is_none_or(|known| known == topic.unwrap_or(1)))
+                    .cloned(),
+                None => new.text.first().cloned(),
+            };
             self.channels.update(|channels| {
                 let mut new = new;
                 // Список тех, кто в каналах, придёт позже — до тех пор держим прежний.
@@ -361,7 +455,11 @@ impl App {
                 *channels = Some(new);
             });
             self.poll_presence();
-            if open_first
+            if wanted.is_some()
+                && let Some(channel) = &first
+            {
+                self.open_channel(channel);
+            } else if open_first
                 && !self.platform.get_untracked().mobile
                 && let Some(channel) = first
             {
@@ -412,6 +510,79 @@ impl App {
         self.messages.set(Vec::new());
         self.screen.set(Screen::Chat(chat.clone()));
         self.load_history(chat, None);
+    }
+
+    /// Открывает личный диалог, даже если его ещё нет в списке.
+    pub fn write_to(self, chat: OpenChat) {
+        self.dialog.set(None);
+        self.go(Place::Home);
+        self.open(chat);
+    }
+
+    /// Нажали на уведомление.
+    fn show_chat(self, chat_id: i64, topic_id: Option<i32>) {
+        self.dialog.set(None);
+        if chat_id > 0 {
+            let name = self.overview.with_untracked(|o| {
+                o.directs.iter().find(|d| d.id == chat_id).map(|d| d.user.name.clone())
+            });
+            self.write_to(OpenChat {
+                chat_id,
+                topic_id: None,
+                title: name.unwrap_or_else(|| "Личный чат".into()),
+                direct: true,
+                closed: false,
+            });
+            return;
+        }
+        self.wanted.set(Some(topic_id));
+        if self.place.get_untracked() == Place::Server(chat_id) {
+            self.load_channels(chat_id, true);
+        } else {
+            self.go(Place::Server(chat_id));
+        }
+    }
+
+    /// Уведомление могли нажать ещё до того, как интерфейс загрузился.
+    async fn open_requested(self) {
+        let requested = api::call::<Option<(i64, Option<i32>)>>("requested_chat", json!({})).await;
+        if let Ok(Some((chat_id, topic_id))) = requested {
+            self.show_chat(chat_id, topic_id);
+        }
+    }
+
+    pub fn mute(self, chat: i64, topic: Option<i32>, seconds: Option<i32>) {
+        self.act("mute_chat", json!({ "chatId": chat, "topicId": topic, "seconds": seconds }));
+    }
+
+    pub fn archive(self, chat: i64, archived: bool) {
+        self.fetch(
+            "set_archived",
+            json!({ "chatId": chat, "archived": archived }),
+            move |_: Value| {
+                self.overview.update(|o| {
+                    o.servers
+                        .iter_mut()
+                        .filter(|s| s.id == chat)
+                        .for_each(|s| s.archived = archived);
+                    o.directs
+                        .iter_mut()
+                        .filter(|d| d.id == chat)
+                        .for_each(|d| d.archived = archived);
+                });
+                let text = if archived {
+                    "Теперь в архиве"
+                } else {
+                    "Возвращено из архива"
+                };
+                self.toast(false, text);
+            },
+        );
+    }
+
+    /// Виден ли сейчас чат человеку.
+    fn visible_chat(self) -> bool {
+        api::focused() && (!api::narrow() || self.detail_open.get_untracked())
     }
 
     pub fn current_chat(self) -> Option<OpenChat> {
@@ -516,10 +687,13 @@ impl App {
                     messages.push(message);
                 }
             });
-            if !known && !outgoing {
-                self.read();
+            if known || outgoing || self.visible_chat() {
+                if !known && !outgoing {
+                    self.read();
+                }
+                return;
             }
-            return;
+            // Чат открыт, но окно в стороне: сообщение ещё не прочитано.
         }
         if outgoing || message.service {
             return;
@@ -528,11 +702,12 @@ impl App {
         self.overview.update(|overview| {
             if let Some(direct) = overview.directs.iter_mut().find(|d| d.id == message.chat_id) {
                 direct.unread += 1;
-                direct.last_message = message.text.lines().next().unwrap_or_default().into();
+                direct.last_message = preview(&message);
                 found = true;
             }
             if let Some(server) = overview.servers.iter_mut().find(|s| s.id == message.chat_id) {
                 server.unread += 1;
+                server.mentions += i32::from(message.mentioned);
                 found = true;
             }
         });
@@ -544,6 +719,7 @@ impl App {
                 .find(|c| c.topic_id.is_none_or(|t| message.topic_id.unwrap_or(1) == t));
             if let Some(channel) = channel {
                 channel.unread += 1;
+                channel.mentions += i32::from(message.mentioned);
             }
         });
         if !found && message.chat_id > 0 {
@@ -698,6 +874,17 @@ impl App {
                     self.messages.update(|m| m.retain(|m| !ids.contains(&m.id)));
                 }
             }
+            AppEvent::Read { chat_id, topic_id, unread, .. } => {
+                self.mark_read(chat_id, topic_id, unread)
+            }
+            AppEvent::MuteChanged { chat_id, topic_id, muted } => {
+                self.muted(chat_id, topic_id, muted)
+            }
+            AppEvent::OpenChat { chat_id, topic_id } => {
+                self.show_chat(chat_id, topic_id);
+                // Просьба исполнена, при следующей загрузке повторять её не надо.
+                self.fetch("requested_chat", json!({}), |_: Value| {});
+            }
             AppEvent::Typing { chat_id, topic_id, user_id, name } => {
                 self.typing.update(|typing| {
                     typing.retain(|t| t.user_id != user_id);
@@ -753,6 +940,61 @@ impl App {
         }
     }
 
+    fn mark_read(self, chat_id: i64, topic_id: Option<i32>, unread: i32) {
+        let forum =
+            self.overview.with_untracked(|o| o.servers.iter().any(|s| s.id == chat_id && s.forum));
+        let mut left = None;
+        self.channels.update(|channels| {
+            let channels = channels.iter_mut().flat_map(|c| &mut c.text);
+            for channel in channels.filter(|c| c.server_id == chat_id) {
+                if channel.topic_id == topic_id || (!forum && topic_id.is_none()) {
+                    channel.unread = unread;
+                    channel.mentions = channel.mentions.min(unread);
+                }
+                *left.get_or_insert(0) += channel.unread;
+            }
+        });
+        self.overview.update(|overview| {
+            overview.directs.iter_mut().filter(|d| d.id == chat_id).for_each(|d| d.unread = unread);
+            if let Some(server) = overview.servers.iter_mut().find(|s| s.id == chat_id) {
+                // У группы с темами остаток известен, только когда открыт список её каналов.
+                if let Some(now) = left.or((!forum).then_some(unread)) {
+                    server.unread = now;
+                    server.mentions = server.mentions.min(now);
+                }
+            }
+        });
+    }
+
+    fn muted(self, chat_id: i64, topic_id: Option<i32>, muted: bool) {
+        self.channels.update(|channels| {
+            let channels = channels.iter_mut().flat_map(|c| &mut c.text);
+            channels
+                .filter(|c| c.server_id == chat_id)
+                .filter(|c| topic_id.is_none_or(|topic| c.topic_id == Some(topic)))
+                .for_each(|c| c.muted = muted);
+        });
+        if topic_id.is_none() {
+            self.overview.update(|o| {
+                o.servers.iter_mut().filter(|s| s.id == chat_id).for_each(|s| s.muted = muted);
+                o.directs.iter_mut().filter(|d| d.id == chat_id).for_each(|d| d.muted = muted);
+            });
+        }
+    }
+
+    /// Молчит ли открытый чат.
+    pub fn is_muted(self, chat: &OpenChat) -> bool {
+        if chat.direct {
+            return self
+                .overview
+                .with(|o| o.directs.iter().any(|d| d.id == chat.chat_id && d.muted));
+        }
+        self.channels.with(|channels| {
+            let mut channels = channels.iter().flat_map(|c| &c.text);
+            channels.any(|c| chat.same(c.server_id, c.topic_id) && c.muted)
+        })
+    }
+
     /// Кто печатает в открытом чате.
     pub fn typing_here(self) -> Vec<String> {
         let Screen::Chat(chat) = self.screen.get() else { return Vec::new() };
@@ -765,12 +1007,31 @@ impl App {
     }
 }
 
+/// Одна строка о сообщении — для списка диалогов.
+pub fn preview(message: &Message) -> String {
+    if !message.text.is_empty() {
+        return message.text.lines().next().unwrap_or_default().into();
+    }
+    let kind = message.attachment.as_ref().map(|a| a.kind);
+    match kind {
+        Some(AttachmentKind::Photo) => "Фото",
+        Some(AttachmentKind::Video) => "Видео",
+        Some(AttachmentKind::Audio) => "Аудио",
+        Some(AttachmentKind::Voice) => "Голосовое сообщение",
+        Some(AttachmentKind::Round) => "Видеосообщение",
+        Some(AttachmentKind::Sticker) => "Стикер",
+        Some(AttachmentKind::File) => "Файл",
+        None => "Сообщение",
+    }
+    .into()
+}
+
 fn fill_reply(message: &mut Message, known: &[Message]) {
     if let Some(reply) = &mut message.reply_to
         && let Some(original) = known.iter().find(|m| m.id == reply.id)
     {
         reply.author.clone_from(&original.author.name);
-        reply.text = original.text.lines().next().unwrap_or_default().into();
+        reply.text = preview(original);
     }
 }
 

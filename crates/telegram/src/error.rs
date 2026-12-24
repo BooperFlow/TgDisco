@@ -34,6 +34,23 @@ fn rpc_text(name: &str, value: Option<u32>) -> String {
         "USER_ALREADY_PARTICIPANT" => "Вы уже участник.",
         "CHANNELS_TOO_MUCH" => "В этом аккаунте слишком много групп.",
         "USER_RESTRICTED" => "Telegram временно ограничил ваш аккаунт.",
+        "USERNAME_INVALID" => {
+            "Такое имя пользователя не подходит: нужны латиница и цифры, от 5 знаков."
+        }
+        "USERNAME_OCCUPIED" => "Это имя пользователя уже занято.",
+        "USERNAME_NOT_MODIFIED" | "CHAT_NOT_MODIFIED" | "CHAT_ABOUT_NOT_MODIFIED" => {
+            "Ничего не изменилось."
+        }
+        "ABOUT_TOO_LONG" => "Слишком длинный текст о себе.",
+        "FRESH_RESET_AUTHORISATION_FORBIDDEN" => {
+            "Вы вошли недавно. Завершать другие сеансы Telegram разрешит через сутки."
+        }
+        "USER_ADMIN_INVALID" => "У этого человека прав не меньше, чем у вас.",
+        "USER_CREATOR" => "Владелец не может выйти, пока не передаст группу.",
+        "VOICE_MESSAGES_FORBIDDEN" | "CHAT_SEND_VOICES_FORBIDDEN" => {
+            "Сюда нельзя отправлять голосовые сообщения."
+        }
+        "CHAT_SEND_STICKERS_FORBIDDEN" => "Здесь нельзя отправлять стикеры.",
         "MESSAGE_TOO_LONG" => "Сообщение слишком длинное.",
         "MESSAGE_NOT_MODIFIED" => "Текст не изменился.",
         "Timeout" => "Telegram не ответил вовремя. Попробуйте ещё раз.",

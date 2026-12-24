@@ -13,8 +13,23 @@ const PREVIEW_LIMIT: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, PartialEq)]
 enum Key {
-    Avatar { peer: i64, photo: i64 },
-    Message { chat: i64, id: i32 },
+    Avatar {
+        peer: i64,
+        photo: i64,
+    },
+    Message {
+        chat: i64,
+        id: i32,
+    },
+    /// Кадр видео из сообщения.
+    Frame {
+        chat: i64,
+        id: i32,
+    },
+    /// Неподвижная картинка стикера для панели.
+    Sticker {
+        id: i64,
+    },
 }
 
 impl Key {
@@ -25,6 +40,8 @@ impl Key {
                 Self::Avatar { peer: peer.parse().ok()?, photo: photo.parse().ok()? }
             }
             ("msg", chat, id) => Self::Message { chat: chat.parse().ok()?, id: id.parse().ok()? },
+            ("frame", chat, id) => Self::Frame { chat: chat.parse().ok()?, id: id.parse().ok()? },
+            ("sticker", id, "preview") => Self::Sticker { id: id.parse().ok()? },
             _ => return None,
         };
         parts.next().is_none().then_some(key)
@@ -35,8 +52,14 @@ impl Key {
         match self {
             Self::Avatar { peer, photo } => format!("avatar_{peer}_{photo}"),
             Self::Message { chat, id } => format!("msg_{chat}_{id}"),
+            Self::Frame { chat, id } => format!("frame_{chat}_{id}"),
+            Self::Sticker { id } => format!("sticker_{id}"),
         }
     }
+}
+
+pub(crate) fn frame_key(chat: i64, id: i32) -> String {
+    format!("frame:{chat}:{id}")
 }
 
 pub(crate) fn message_key(chat: i64, id: i32) -> String {
@@ -72,11 +95,33 @@ impl Telegram {
                 }
                 self.download(&media).await?
             }
+            Key::Frame { chat, id } => {
+                let Media::Document(media) = self.message_media(chat, id).await? else {
+                    bail!("у этого вложения нет кадра");
+                };
+                let Some(tl::enums::Document::Document(document)) = media.raw.document else {
+                    bail!("видео удалено");
+                };
+                let size = crate::stickers::preview_size(&document, 480).context("кадра нет")?;
+                self.download(&thumbnail(document, size)).await?
+            }
+            Key::Sticker { id } => {
+                let document = self.stickers.document(id)?;
+                let size = crate::stickers::preview_size(&document, 128).unwrap_or_default();
+                self.download(&thumbnail(document, size)).await?
+            }
         };
         if let Err(error) = tokio::fs::write(&path, &data).await {
             tracing::warn!("кэш файлов: {error}");
         }
         Ok(data)
+    }
+
+    /// Файл с аватаром человека или группы — его показывает система, а не интерфейс.
+    pub async fn avatar_file(&self, id: i64) -> Option<PathBuf> {
+        let key = self.directory.get(id).avatar?;
+        self.media(&key).await.ok()?;
+        Some(self.cache_dir.join(Key::parse(&key)?.file_name()))
     }
 
     /// Сохраняет вложение в папку, не затирая одноимённые файлы.
@@ -108,6 +153,16 @@ impl Telegram {
         }
         Ok(data)
     }
+}
+
+fn thumbnail(document: tl::types::Document, thumb_size: String) -> ChatPhoto {
+    let location = tl::types::InputDocumentFileLocation {
+        id: document.id,
+        access_hash: document.access_hash,
+        file_reference: document.file_reference,
+        thumb_size,
+    };
+    ChatPhoto { raw: location.into() }
 }
 
 /// Имя файла приходит от собеседника — оставляем только безобидную последнюю часть.
@@ -142,6 +197,7 @@ mod tests {
     #[test]
     fn keys_reject_garbage_and_path_tricks() {
         assert_eq!(Key::parse("msg:-1001:7"), Some(Key::Message { chat: -1001, id: 7 }));
+        assert_eq!(Key::parse("frame:-1001:7"), Some(Key::Frame { chat: -1001, id: 7 }));
         assert_eq!(Key::parse("avatar:5:9"), Some(Key::Avatar { peer: 5, photo: 9 }));
         for bad in ["", "msg:1", "msg:../../x:1", "avatar:1:2:3", "file:1:2"] {
             assert_eq!(Key::parse(bad), None, "{bad}");
