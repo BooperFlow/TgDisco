@@ -47,8 +47,8 @@ extern "C" {
     /// Узкое окно: список и чат показываются по очереди.
     pub fn narrow() -> bool;
     pub fn focused() -> bool;
-    #[wasm_bindgen(js_name = windowLabel)]
-    pub fn window_label() -> String;
+    #[wasm_bindgen(js_name = inOverlay)]
+    pub fn in_overlay() -> bool;
     #[wasm_bindgen(js_name = openUrl)]
     pub fn open_url(url: &str);
     #[wasm_bindgen(js_name = copyText)]

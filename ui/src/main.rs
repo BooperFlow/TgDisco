@@ -38,7 +38,7 @@ fn Root() -> impl IntoView {
     provide_context(app);
     app.start();
     look::follow(app);
-    if api::window_label() == "overlay" {
+    if api::in_overlay() {
         return overlay::Overlay().into_any();
     }
     app.start_main();

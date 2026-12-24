@@ -516,6 +516,13 @@ export default {
     assert.equal(await back(), false, "с пустого экрана сворачивается приложение");
   },
 
+  "окно, открытое заново: всё то же, что в первом": async (page) => {
+    await page.open("?window=main-1");
+    await page.click(".rail-item:not(.home)");
+    await page.until(`document.querySelectorAll(".message").length > 5`, "история чата");
+    await page.until(`window.mock.calls.some(([n]) => /plugins/.test(n))`, "плагины");
+  },
+
   "сообщение: удаляется только после вопроса": async (page, assert) => {
     await enter(page);
     const own = `[...document.querySelectorAll(".message")].filter((m) => m.querySelector("[aria-label='Удалить']"))`;

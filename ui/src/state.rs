@@ -442,7 +442,7 @@ impl App {
 
     pub fn reload(self) {
         // События о переменах приходят пачками; одного запроса на пачку достаточно.
-        if self.reloading.get_untracked() || api::window_label() != "main" {
+        if self.reloading.get_untracked() || api::in_overlay() {
             return;
         }
         self.reloading.set(true);
@@ -988,7 +988,7 @@ impl App {
                 }
             }
             AppEvent::PluginsChanged => {
-                if api::window_label() == "main" {
+                if !api::in_overlay() {
                     self.load_plugins();
                 }
             }

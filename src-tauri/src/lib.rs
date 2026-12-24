@@ -273,26 +273,18 @@ pub fn run() {
         ])
         .build(context)
         .expect("не удалось запустить TgDisco");
-    // Окно, которое открылось раньше, чем закрылось прошлое: так Android перезапускает
-    // приложение после обновления.
     #[cfg(target_os = "android")]
-    let mut waiting = None;
+    let mut reopened = 0;
     app.run(move |app, event| match event {
         // Окно закрыли, а связь и уведомления остаются; окно появится, когда его откроют.
         #[cfg(target_os = "android")]
         tauri::RunEvent::ExitRequested { api, code: None, .. } => {
             api.prevent_exit();
-            if let Some(activity) = waiting.take() {
-                reopen(app, activity);
-            }
         }
         #[cfg(target_os = "android")]
         tauri::RunEvent::ActivityRequested { activity_id, .. } => {
-            if app.get_webview_window("main").is_some() {
-                waiting = Some(activity_id);
-            } else {
-                reopen(app, activity_id);
-            }
+            reopened += 1;
+            reopen(app, activity_id, reopened);
         }
         tauri::RunEvent::Exit => {
             // Уходим из звонка сами, иначе «призрак» висит в канале ещё полминуты.
@@ -307,10 +299,14 @@ pub fn run() {
 }
 
 /// Показывает интерфейс в новом окне Android: прошлое закрыли, а программа продолжала работать.
+///
+/// Имя у каждого окна своё. Система бывает открывает новое раньше, чем закроет прошлое, а wry
+/// при закрытии снимает обработчики по имени: у тёзки пропала бы и сама страница.
 #[cfg(target_os = "android")]
-fn reopen(app: &tauri::AppHandle, activity: i32) {
-    let window = &app.config().app.windows[0];
-    let built = tauri::WebviewWindowBuilder::from_config(app, window)
+fn reopen(app: &tauri::AppHandle, activity: i32, number: u32) {
+    let mut window = app.config().app.windows[0].clone();
+    window.label = format!("{}-{number}", window.label);
+    let built = tauri::WebviewWindowBuilder::from_config(app, &window)
         .and_then(|window| window.activity_id(activity).build());
     if let Err(error) = built {
         tracing::error!("новое окно: {error}");

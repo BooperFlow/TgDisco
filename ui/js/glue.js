@@ -21,8 +21,9 @@ export function listen(name, handler) {
   return tauri().event.listen(name, (event) => handler(JSON.stringify(event.payload)));
 }
 
-export function windowLabel() {
-  return window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? "main";
+/** Остальные окна — главное; на Android их имена меняются: main, main-1, … */
+export function inOverlay() {
+  return window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label === "overlay";
 }
 
 export function openUrl(url) {
@@ -147,7 +148,7 @@ let told = "";
 
 /** Рамка окна и полосы телефона продолжают цвет страницы, какой бы темой он ни был задан. */
 function tellSystem() {
-  if (windowLabel() !== "main") return;
+  if (inOverlay()) return;
   const [red, green, blue] = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g).map(Number);
   const args = {
     system: followSystem,
