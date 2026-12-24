@@ -35,7 +35,9 @@ object CrashLog {
     @androidx.annotation.RequiresApi(30)
     private fun noteLastExit(context: Context, journal: File) {
         val manager = context.getSystemService(ActivityManager::class.java)
-        val last = manager.getHistoricalProcessExitReasons(null, 0, 1).firstOrNull() ?: return
+        // Рядом записаны и служебные процессы WebView: они завершаются следом за приложением.
+        val last = manager.getHistoricalProcessExitReasons(null, 0, 10)
+            .firstOrNull { it.processName == context.packageName } ?: return
         val seen = context.getSharedPreferences("crash", Context.MODE_PRIVATE)
         if (seen.getLong("last", 0) == last.timestamp) return
         seen.edit().putLong("last", last.timestamp).apply()
