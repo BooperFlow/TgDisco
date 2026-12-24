@@ -11,6 +11,8 @@ import assert from "node:assert/strict";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const shots = process.argv[2];
+// Собранный интерфейс; другая папка нужна, пока эту читает сборка приложения.
+const dist = process.env.DIST ?? join(root, "ui/dist");
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
 
 const server = createServer(async (request, response) => {
@@ -29,10 +31,10 @@ const server = createServer(async (request, response) => {
       else if (file === "tgdisco-sdk.js") body = await readFile(join(root, "src-tauri/src/plugin_sdk.js"));
       else body = await readFile(join(root, "plugins", id, file));
     } else if (path === "/") {
-      body = String(await readFile(join(root, "ui/dist/index.html"))).replace("<head>", '<head><script src="/mock.js"></script>');
+      body = String(await readFile(join(dist, "index.html"))).replace("<head>", '<head><script src="/mock.js"></script>');
       type = "text/html";
     } else {
-      body = await readFile(path === "/mock.js" ? join(root, "ui/tests/mock.js") : join(root, "ui/dist", path));
+      body = await readFile(path === "/mock.js" ? join(root, "ui/tests/mock.js") : join(dist, path));
     }
     response.setHeader("content-type", `${type}; charset=utf-8`);
     response.end(body);

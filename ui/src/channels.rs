@@ -312,7 +312,7 @@ fn CrashBar() -> impl IntoView {
 
 /// Появляется, только когда есть что обновить.
 #[component]
-fn UpdateBar() -> impl IntoView {
+pub fn UpdateBar() -> impl IntoView {
     let app = app();
     let install = move |label: &'static str| {
         view! { <button on:click=move |_| app.act("install_update", json!({}))>{label}</button> }

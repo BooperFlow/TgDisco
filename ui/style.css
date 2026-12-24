@@ -241,6 +241,7 @@ form.inline input { flex: 1; }
 .voice-bar { border-bottom: 1px solid var(--line); }
 .update-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--raised); flex: none; font-size: .87rem; }
 .update-bar span { flex: 1; }
+.settings-page .update-bar { border-radius: 8px; margin-top: 8px; }
 .update-bar button:not(.icon-button) { background: var(--accent); color: var(--accent-ink); border-radius: 6px; padding: 4px 10px; font-weight: 600; }
 .voice-status { flex: 1; min-width: 0; display: grid; padding: 2px 6px; }
 .voice-status strong { color: var(--warn); font-size: .88rem; }

@@ -530,6 +530,10 @@ export default {
     await page.shot("update");
     await page.click(".update-bar button", "Перезапустить");
     await page.until(`window.mock.calls.some(([n]) => n === "install_update")`);
+    await page.click("[aria-label='Настройки']");
+    await page.click(".settings nav button", "О программе");
+    await page.until(`document.querySelector(".settings-page .update-bar")?.innerText.includes("Версия 0.2.0 готова")`);
+    await page.shot("update-settings");
   },
 
   "меню: Esc закрывает только его, а не окно под ним": async (page, assert) => {
