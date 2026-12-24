@@ -1,3 +1,4 @@
+mod call_trace;
 mod commands;
 mod core;
 #[cfg(not(target_os = "android"))]

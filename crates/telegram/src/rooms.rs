@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Telegram, dialog_id};
 
 const VOICE_PREFIX: &str = "🔊";
-const MARKER: &str = "#tgdisco_voice";
+pub(crate) const MARKER: &str = "#tgdisco_voice";
 
 /// Имя голосового канала, если тема — его витрина.
 pub(crate) fn voice_topic_name(title: &str) -> Option<&str> {

@@ -18,6 +18,7 @@ use tgd_shared::{
 use tgd_telegram::{CallHandle, CallParticipant, CallSignal, StreamPart, Telegram};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
+use crate::call_trace;
 use crate::video::VideoHub;
 
 type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
@@ -249,6 +250,7 @@ impl Voice {
             })?,
         };
 
+        call_trace::begin();
         // Прошлый звонок в той же группе мог остаться после обрыва.
         let _ = self.calls.stop(room).await;
         let params = self.calls.create(room).await?;
@@ -275,12 +277,19 @@ impl Voice {
         self.calls.set_capture(room, &Capture::default()).await?;
         self.calls.enable_playback(room).await?;
         let joined = telegram.join_call(&call, params, muted, true).await?;
+        call_trace::server(&joined.params);
         self.calls.connect(room, &joined.params, false).await?;
         if muted {
             self.calls.set_muted(room, true).await?;
         }
         self.audio.set_in_call(true);
-        wait_connected(wait).await?;
+        if let Err(error) = wait_connected(wait).await {
+            return Err(match call_trace::explain() {
+                Some(reason) => error.context(reason),
+                None => error,
+            });
+        }
+        call_trace::forget();
 
         let people = telegram.call_participants(&call).await?;
         self.update_people(room, people, true);

@@ -52,6 +52,16 @@ export default {
     await page.until(`document.querySelectorAll(".message").length === ${before}`);
   },
 
+  "каналы: новый появляется сам, даже если Telegram отдал его не сразу": async (page, assert) => {
+    await enter(page);
+    await page.click(".server-menu");
+    await page.click(".menu button", "Создать канал");
+    await page.type(".dialog input", "мемы");
+    await page.click(".dialog form > button", "Создать");
+    await page.until(`document.querySelector(".sidebar")?.textContent.includes("мемы")`, "новый канал", 6000);
+    assert.equal((await page.called("create_channel")).length, 1);
+  },
+
   "чат: ответ, правка стрелкой вверх, Esc": async (page, assert) => {
     await enter(page);
     await page.click(".message [aria-label='Ответить']");

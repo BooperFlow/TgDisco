@@ -1,6 +1,8 @@
 name: Что-то не работает
 description: Ошибка, сбой, пропал звук
 labels: [bug]
+# Назначенный получает письмо от GitHub о каждом обращении.
+assignees: [BooperFlow]
 body:
   - type: markdown
     attributes:

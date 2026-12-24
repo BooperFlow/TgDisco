@@ -39,6 +39,8 @@ impl CallEngine {
         #[cfg(target_os = "linux")]
         NTgCalls::enable_glib_loop(false)?;
 
+        // Записи библиотеки уходят в `log`: по ним видно, почему не устанавливается связь.
+        ntgcalls::init_logging();
         let handler = std::sync::Arc::new(handler);
         let mut calls = NTgCalls::new();
 
@@ -486,5 +488,164 @@ mod tests {
         assert_eq!(frame.data.len(), width * height * 3 / 2, "{width}×{height}");
         let middle = frame.data[width * height / 2 + width / 2];
         assert!(middle.abs_diff(GREY) < 12, "яркость {middle} вместо {GREY}");
+    }
+
+    /// Голосовой сервер на одного: принимает параметры входа и отвечает, как Telegram.
+    /// Возвращает ответ и канал, куда придёт номер источника первого звука.
+    fn server(join: &str) -> (String, std::sync::mpsc::Receiver<u32>) {
+        use std::net::UdpSocket;
+        use std::time::Instant;
+
+        use str0m::crypto::Fingerprint;
+        use str0m::media::MediaKind;
+        use str0m::net::{Protocol, Receive};
+        use str0m::{Candidate, Event, IceCreds, Input, Output, Rtc};
+
+        let join: serde_json::Value = serde_json::from_str(join).unwrap();
+        // Сеть заворачивать на 127.0.0.1 WebRTC отказывается, нужен адрес настоящего адаптера.
+        let route = UdpSocket::bind("0.0.0.0:0").unwrap();
+        route.connect("192.0.2.1:9").unwrap();
+        let socket = UdpSocket::bind((route.local_addr().unwrap().ip(), 0)).unwrap();
+        let address = socket.local_addr().unwrap();
+
+        let mut rtc = Rtc::builder().set_rtp_mode(true).build(Instant::now());
+        rtc.add_local_candidate(Candidate::host(address, "udp").unwrap());
+        let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+        let print = &join["fingerprints"][0];
+        let bytes = text(&print["fingerprint"])
+            .split(':')
+            .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+            .collect();
+        assert_eq!(print["setup"], "passive");
+        let mut api = rtc.direct_api();
+        // Соединением управляет сервер, как у Telegram: путь выбирает он.
+        api.set_ice_controlling(true);
+        api.set_remote_ice_credentials(IceCreds {
+            ufrag: text(&join["ufrag"]),
+            pass: text(&join["pwd"]),
+        });
+        api.set_remote_fingerprint(Fingerprint { hash_func: text(&print["hash"]), bytes });
+        api.start_dtls(true).unwrap();
+        api.start_sctp(true);
+        let ssrc = join["ssrc"].as_i64().unwrap() as u32;
+        api.declare_media("0".into(), MediaKind::Audio);
+        api.expect_stream_rx(ssrc.into(), None, "0".into(), None);
+        let creds = api.local_ice_credentials();
+        let own: Vec<String> =
+            api.local_dtls_fingerprint().bytes.iter().map(|b| format!("{b:02X}")).collect();
+        let answer = serde_json::json!({
+            "transport": {
+                "ufrag": creds.ufrag,
+                "pwd": creds.pass,
+                "fingerprints": [{ "hash": "sha-256", "setup": "active", "fingerprint": own.join(":") }],
+                "candidates": [{
+                    "id": "1", "component": "1", "foundation": "1", "generation": "0", "network": "0",
+                    "priority": "2130706431", "protocol": "udp", "type": "host",
+                    "ip": address.ip().to_string(), "port": address.port().to_string(),
+                }],
+            },
+            "audio": {
+                "payload-types": [{
+                    "id": 111, "name": "opus", "clockrate": 48000, "channels": 2,
+                    "parameters": { "minptime": 10, "useinbandfec": 1 },
+                }],
+                "rtp-hdrexts": [{ "id": 1, "uri": "urn:ietf:params:rtp-hdrext:ssrc-audio-level" }],
+            },
+            // Без видеокодеков библиотека аварийно завершает программу; Telegram присылает их всегда.
+            "video": {
+                "endpoint": "1",
+                "payload-types": [
+                    {
+                        "id": 100, "name": "VP8", "clockrate": 90000,
+                        "rtcp-fbs": [
+                            { "type": "transport-cc" }, { "type": "ccm", "subtype": "fir" },
+                            { "type": "nack" }, { "type": "nack", "subtype": "pli" },
+                        ],
+                    },
+                    { "id": 101, "name": "rtx", "clockrate": 90000, "parameters": { "apt": 100 } },
+                ],
+                "rtp-hdrexts": [{ "id": 3, "uri": "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01" }],
+            },
+        });
+
+        let (heard, first) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer = vec![0; 2000];
+            let end = Instant::now() + Duration::from_secs(25);
+            while Instant::now() < end {
+                let until = match rtc.poll_output() {
+                    Ok(Output::Transmit(packet)) => {
+                        let _ = socket.send_to(&packet.contents, packet.destination);
+                        continue;
+                    }
+                    Ok(Output::Event(Event::RtpPacket(packet))) => {
+                        let _ = heard.send(*packet.header.ssrc);
+                        continue;
+                    }
+                    Ok(Output::Event(event)) => {
+                        eprintln!("сервер: {event:?}");
+                        continue;
+                    }
+                    Ok(Output::Timeout(until)) => until,
+                    Err(error) => return eprintln!("сервер остановился: {error}"),
+                };
+                let pause = until.saturating_duration_since(Instant::now());
+                let pause = pause.clamp(Duration::from_millis(1), Duration::from_millis(100));
+                socket.set_read_timeout(Some(pause)).unwrap();
+                let now = Instant::now();
+                let fed = match socket.recv_from(&mut buffer) {
+                    Ok((size, source)) => {
+                        match Receive::new(Protocol::Udp, source, address, &buffer[..size]) {
+                            Ok(packet) => rtc.handle_input(Input::Receive(now, packet)),
+                            Err(_) => Ok(()),
+                        }
+                    }
+                    Err(_) => rtc.handle_input(Input::Timeout(Instant::now())),
+                };
+                if let Err(error) = fed {
+                    return eprintln!("сервер остановился: {error}");
+                }
+            }
+        });
+        (answer.to_string(), first)
+    }
+
+    /// Тот же порядок шагов, что в `Voice::connect`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn joins_a_channel_through_a_server() {
+        let (events, mut received) = mpsc::unbounded_channel();
+        let engine =
+            Arc::new(CallEngine::new(Box::new(move |event| drop(events.send(event)))).unwrap());
+        const ROOM: i64 = -1001;
+        let params = engine.create(ROOM).await.unwrap();
+        let (answer, heard) = server(&params);
+        engine.set_capture(ROOM, &Capture::default()).await.unwrap();
+        engine.enable_playback(ROOM).await.unwrap();
+        let started = Instant::now();
+        engine.connect(ROOM, &answer, false).await.unwrap();
+        let state = wait(&mut received, |event| match event {
+            EngineEvent::Connection { state: ConnectionState::Connecting, .. } => None,
+            EngineEvent::Connection { state, .. } => Some(state),
+            _ => None,
+        })
+        .await;
+        assert_eq!(state, ConnectionState::Connected, "за {:?}", started.elapsed());
+
+        let voice = tokio::spawn({
+            let engine = engine.clone();
+            async move {
+                let mut tick = interval(Duration::from_millis(10));
+                loop {
+                    tick.tick().await;
+                    let samples = [3_000; 480];
+                    let _ = engine.send_audio(ROOM, AudioTrack::Microphone, &samples).await;
+                }
+            }
+        });
+        let ssrc: serde_json::Value = serde_json::from_str(&params).unwrap();
+        let first = tokio::task::spawn_blocking(move || heard.recv_timeout(Duration::from_secs(8)));
+        let first = first.await.unwrap().expect("сервер не услышал микрофон");
+        assert_eq!(first, ssrc["ssrc"].as_i64().unwrap() as u32);
+        voice.abort();
     }
 }

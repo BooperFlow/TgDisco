@@ -9,13 +9,29 @@ use tokio::sync::mpsc;
 
 use crate::calls::{CallHandle, CallParticipant};
 use crate::directory::is_online;
-use crate::{Telegram, dialog_id};
+use crate::{Telegram, dialog_id, rooms};
 
 /// Новости звонков для голосового контроллера.
 #[derive(Debug)]
 pub enum CallSignal {
     Participants { chat: i64, changed: Vec<CallParticipant> },
     Ended { chat: i64 },
+}
+
+/// Группа, в которой это сообщение меняет список каналов: тему создали или переименовали либо
+/// в новую тему пришла ссылка на её голосовую комнату.
+fn changes_channels(message: &tl::enums::Message) -> Option<i64> {
+    use tl::enums::MessageAction::{TopicCreate, TopicEdit};
+    match message {
+        tl::enums::Message::Service(message) => {
+            matches!(message.action, TopicCreate(_) | TopicEdit(_))
+                .then(|| dialog_id(message.peer_id.clone()))
+        }
+        tl::enums::Message::Message(message) => {
+            message.message.contains(rooms::MARKER).then(|| dialog_id(message.peer_id.clone()))
+        }
+        tl::enums::Message::Empty(_) => None,
+    }
 }
 
 impl Telegram {
@@ -56,14 +72,7 @@ impl Telegram {
         match update {
             U::NewMessage(u) => self.emit(AppEvent::NewMessage(self.convert(&u.message))),
             U::NewChannelMessage(u) => {
-                if let tl::enums::Message::Service(service) = &u.message
-                    && matches!(
-                        service.action,
-                        tl::enums::MessageAction::TopicCreate(_)
-                            | tl::enums::MessageAction::TopicEdit(_)
-                    )
-                {
-                    let server_id = dialog_id(service.peer_id.clone());
+                if let Some(server_id) = changes_channels(&u.message) {
                     self.emit(AppEvent::ChannelsChanged { server_id });
                 }
                 self.emit(AppEvent::NewMessage(self.convert(&u.message)));

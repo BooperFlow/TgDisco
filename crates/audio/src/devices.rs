@@ -1,14 +1,40 @@
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+
 use cpal::traits::{DeviceTrait, HostTrait};
+#[cfg(target_os = "linux")]
+use parking_lot::Mutex;
 use tgd_shared::{AudioDevice, AudioDevices};
 
 /// Лучший доступный звуковой сервер: на Linux — PulseAudio/PipeWire (понятные имена
 /// устройств и мониторы), иначе то, что cpal считает системным.
-pub(crate) fn host() -> cpal::Host {
-    #[cfg(target_os = "linux")]
-    if let Ok(host) = cpal::host_from_id(cpal::HostId::PulseAudio) {
-        return host;
+#[cfg(target_os = "linux")]
+fn host() -> Arc<cpal::Host> {
+    let mut kept = HOST.lock();
+    if let Some(host) = &*kept {
+        return host.clone();
     }
+    match cpal::host_from_id(cpal::HostId::PulseAudio) {
+        Ok(host) => kept.insert(Arc::new(host)).clone(),
+        Err(_) => Arc::new(cpal::default_host()),
+    }
+}
+
+/// Одно подключение на всё время работы. Библиотека не всегда закрывает брошенные
+/// подключения, а сервер принимает их 64 на всю систему: опрос устройств раз в две секунды
+/// за несколько минут оставлял без звука и нас, и все остальные программы.
+#[cfg(target_os = "linux")]
+static HOST: Mutex<Option<Arc<cpal::Host>>> = Mutex::new(None);
+
+#[cfg(not(target_os = "linux"))]
+fn host() -> cpal::Host {
     cpal::default_host()
+}
+
+/// Звуковой сервер перезапустили: в следующий раз подключаемся заново.
+fn forget_host() {
+    #[cfg(target_os = "linux")]
+    HOST.lock().take();
 }
 
 /// Id псевдоустройства «весь звук компьютера, кроме самого TgDisco» (только Windows).
@@ -21,16 +47,19 @@ pub fn list_devices() -> AudioDevices {
     let default_output = host.default_output_device().and_then(|d| id_of(&d));
 
     let mut result = AudioDevices::default();
-    if let Ok(devices) = host.input_devices() {
-        for device in devices {
-            if let Some(entry) = describe(&device, default_input.as_deref()) {
-                if is_monitor(&entry.id) {
-                    result.loopbacks.push(entry);
-                } else {
-                    result.inputs.push(entry);
+    match host.input_devices() {
+        Ok(devices) => {
+            for device in devices {
+                if let Some(entry) = describe(&device, default_input.as_deref()) {
+                    if is_monitor(&entry.id) {
+                        result.loopbacks.push(entry);
+                    } else {
+                        result.inputs.push(entry);
+                    }
                 }
             }
         }
+        Err(_) => forget_host(),
     }
     if let Ok(devices) = host.output_devices() {
         result.outputs = devices.filter_map(|d| describe(&d, default_output.as_deref())).collect();
@@ -75,4 +104,19 @@ pub(crate) fn find(id: Option<&str>, input: bool) -> Option<cpal::Device> {
             if input { host.default_input_device() } else { host.default_output_device() }
         },
     )
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devices_are_listed_through_one_connection() {
+        if cpal::host_from_id(cpal::HostId::PulseAudio).is_err() {
+            return;
+        }
+        let first = host();
+        list_devices();
+        assert!(Arc::ptr_eq(&first, &host()));
+    }
 }

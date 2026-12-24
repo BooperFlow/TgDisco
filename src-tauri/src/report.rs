@@ -134,6 +134,19 @@ pub struct ToJournal;
 impl<S: Subscriber> Layer<S> for ToJournal {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         let meta = event.metadata();
+        // Так сюда приходят записи библиотек, которые пишут через `log`.
+        if meta.target() == "log" {
+            let (mut from, mut text) = (String::new(), String::new());
+            event.record(&mut |field: &Field, value: &dyn std::fmt::Debug| match field.name() {
+                "log.target" => from = format!("{value:?}"),
+                "message" => text = format!("{value:?}"),
+                _ => {}
+            });
+            if from.trim_matches('"').starts_with("ntgcalls") {
+                crate::call_trace::line(&text);
+            }
+            return;
+        }
         if *meta.level() > Level::WARN || !meta.target().starts_with("tgd") {
             return;
         }
@@ -226,6 +239,17 @@ fn system() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_log_reaches_the_call_trace() {
+        use tracing_subscriber::prelude::*;
+        tracing_subscriber::registry().with(ToJournal).init();
+        crate::call_trace::begin();
+        crate::call_trace::server("{}");
+        log::info!(target: "ntgcalls::webrtc", "connection.cc:1652 x: Sent STUN BINDING request");
+        assert_eq!(crate::call_trace::sent(), 1);
+        crate::call_trace::forget();
+    }
 
     #[test]
     fn personal_data_is_hidden() {

@@ -134,7 +134,7 @@ fn AddChannel(server_id: i64) -> impl IntoView {
                 "name": name.get_untracked(),
                 "voice": voice.get_untracked(),
             });
-            finish(app, busy, "create_channel", args, move |_: i32| app.load_channels(server_id, false));
+            finish(app, busy, "create_channel", args, move |id: i32| app.expect_channel(server_id, id));
         }>
             <div class="segments">
                 <button type="button" class:selected=move || !voice.get() on:click=move |_| voice.set(false)>

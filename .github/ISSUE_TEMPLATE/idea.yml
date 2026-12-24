@@ -1,6 +1,8 @@
 name: Идея
 description: Чего не хватает
 labels: [enhancement]
+# Назначенный получает письмо от GitHub о каждом обращении.
+assignees: [BooperFlow]
 body:
   - type: textarea
     id: idea

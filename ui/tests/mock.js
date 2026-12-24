@@ -92,8 +92,13 @@
         { id: 4, user: people[3], unread: 0, last_message: "Фото" },
       ],
     }),
+    // Telegram отдаёт новую тему в списке не сразу: первый запрос после создания её не видит.
+    create_channel: ({ name }) => {
+      state.fresh = { name, lists: 0 };
+      return 40;
+    },
     channels: ({ serverId }) => ({
-      text: [["общий", 1, 0], ["клипы", 7, 4], ["правила", 9, 0]].map(([name, topic_id, unread]) => ({ server_id: serverId, topic_id, name, unread, mentions: 0, closed: name === "правила" })),
+      text: [["общий", 1, 0], ["клипы", 7, 4], ["правила", 9, 0], ...(state.fresh && state.fresh.lists++ > 0 ? [[state.fresh.name, 40, 0]] : [])].map(([name, topic_id, unread]) => ({ server_id: serverId, topic_id, name, unread, mentions: 0, closed: name === "правила" })),
       voice: [["Общий", null, -1001], ["Музыка", 20, -1005], ["АФК", 21, null]].map(([name, topic_id, room_id]) => ({ server_id: serverId, topic_id, name, room_id, active: false, participants: [] })),
     }),
     voice_presence: ({ rooms }) => rooms.map((room_id) => ({ room_id, active: room_id === -1005, users: room_id === -1005 ? [people[3], people[4]] : [] })),

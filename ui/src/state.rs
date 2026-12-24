@@ -372,6 +372,28 @@ impl App {
         });
     }
 
+    /// Перечитывает каналы после создания нового. Telegram не всегда сразу отдаёт свежую тему
+    /// в общем списке, поэтому спрашиваем, пока она там не появится.
+    pub fn expect_channel(self, server_id: i64, topic_id: i32) {
+        self.load_channels(server_id, false);
+        for pause in [1_000, 3_000, 7_000] {
+            set_timeout(
+                move || {
+                    let known = self.channels.with_untracked(|channels| {
+                        channels.iter().any(|c| {
+                            c.text.iter().any(|c| c.topic_id == Some(topic_id))
+                                || c.voice.iter().any(|c| c.topic_id == Some(topic_id))
+                        })
+                    });
+                    if !known && self.place.get_untracked() == Place::Server(server_id) {
+                        self.load_channels(server_id, false);
+                    }
+                },
+                Duration::from_millis(pause),
+            );
+        }
+    }
+
     pub fn open_channel(self, channel: &TextChannel) {
         self.open(OpenChat {
             chat_id: channel.server_id,
@@ -642,8 +664,18 @@ impl App {
             AppEvent::Auth(state) => self.signed(state),
             AppEvent::ServersChanged => self.reload(),
             AppEvent::ChannelsChanged { server_id } => {
-                if self.place.get_untracked() == Place::Server(server_id) {
+                let here = move || self.place.get_untracked() == Place::Server(server_id);
+                if here() {
                     self.load_channels(server_id, false);
+                    // Новость о теме бывает раньше, чем сама тема попадает в общий список.
+                    set_timeout(
+                        move || {
+                            if here() {
+                                self.load_channels(server_id, false);
+                            }
+                        },
+                        Duration::from_secs(2),
+                    );
                 }
             }
             AppEvent::NewMessage(message) => self.accept(message),
