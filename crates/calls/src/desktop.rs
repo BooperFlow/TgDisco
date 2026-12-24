@@ -4,8 +4,8 @@ use std::task::{Context, Poll};
 
 use anyhow::Result;
 use ntgcalls::{
-    AudioDescription, Codec, FrameData, MediaDescription, MediaSegmentPartStatus, MediaSource,
-    NTgCalls, SsrcGroup, StreamDevice, StreamMode, VideoDescription, VideoRotation,
+    AudioDescription, Codec, Format, FrameData, MediaDescription, MediaSegmentPartStatus,
+    MediaSource, NTgCalls, SsrcGroup, StreamDevice, StreamMode, VideoDescription, VideoRotation,
 };
 use tgd_shared::{VideoSource, VideoSources};
 
@@ -67,6 +67,7 @@ impl CallEngine {
                     if mode == StreamMode::Playback {
                         let audio = frames
                             .into_iter()
+                            .filter(|f| f.frame_data.codec == Codec::Pcm)
                             .map(|f| (f.ssrc as u32, bytes_to_pcm(&f.data)))
                             .collect();
                         emit(EngineEvent::Audio(audio));
@@ -184,7 +185,8 @@ impl CallEngine {
             fps: 60,
             input: String::new(),
             keep_open: true,
-            format: None,
+            // Без явного формата библиотека отдаёт сжатые кадры как есть.
+            format: Some(Format::I420),
             decoder: None,
             encoder: None,
             hdr: None,
@@ -280,7 +282,8 @@ fn external_audio(channels: u8, bitrate: u32) -> AudioDescription {
         input: String::new(),
         keep_open: true,
         bitrate: Some(bitrate),
-        format: None,
+        // Без явного формата библиотека считает внешний звук уже сжатым в Opus.
+        format: Some(Format::Pcm),
         max_delay_ms: None,
     }
 }
@@ -308,5 +311,180 @@ fn degrees(rotation: VideoRotation) -> u32 {
         VideoRotation::VideoRotation90 => 90,
         VideoRotation::VideoRotation180 => 180,
         VideoRotation::VideoRotation270 => 270,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::mpsc;
+    use tokio::time::{Instant, interval, timeout};
+
+    use super::*;
+
+    const CHAT: i64 = 1;
+    const TONE: f32 = 440.0;
+    const SIZE: (u16, u16) = (320, 180);
+    const GREY: u8 = 180;
+
+    type Events = mpsc::UnboundedReceiver<EngineEvent>;
+
+    /// Две стороны прямого звонка: сервер не нужен, а кодеки и сеть настоящие.
+    async fn pair() -> [(Arc<CallEngine>, Events); 2] {
+        let side = || {
+            let (events, received) = mpsc::unbounded_channel();
+            let (signal, signals) = mpsc::unbounded_channel();
+            let mut engine =
+                CallEngine::new(Box::new(move |event| drop(events.send(event)))).unwrap();
+            engine.0.on_signaling_data(move |_, data| drop(signal.send(data)));
+            (Arc::new(engine), received, signals)
+        };
+        let ((a, mut a_events, a_signals), (b, mut b_events, b_signals)) = (side(), side());
+        for (engine, outgoing) in [(&a, true), (&b, false)] {
+            Portable(engine.0.create_p2p_call(CHAT)).await.unwrap();
+            Portable(engine.0.skip_exchange(CHAT, &[7; 256], outgoing)).await.unwrap();
+        }
+        for (target, mut signals) in [(b.clone(), a_signals), (a.clone(), b_signals)] {
+            tokio::spawn(async move {
+                while let Some(data) = signals.recv().await {
+                    let _ = Portable(target.0.send_signaling_data(CHAT, &data)).await;
+                }
+            });
+        }
+        for engine in [&b, &a] {
+            let versions = ["8.0.0".to_owned()];
+            Portable(engine.0.connect_p2p(CHAT, &[], &versions, true, None)).await.unwrap();
+        }
+        for events in [&mut a_events, &mut b_events] {
+            wait(events, |event| {
+                let EngineEvent::Connection { state, .. } = event else { return None };
+                (state == ConnectionState::Connected).then_some(())
+            })
+            .await;
+        }
+        [(a, a_events), (b, b_events)]
+    }
+
+    async fn wait<T>(events: &mut Events, mut check: impl FnMut(EngineEvent) -> Option<T>) -> T {
+        let search = async {
+            loop {
+                if let Some(found) = check(events.recv().await.expect("движок остановлен"))
+                {
+                    return found;
+                }
+            }
+        };
+        timeout(Duration::from_secs(15), search).await.expect("не дождались")
+    }
+
+    /// Говорит тоном, пока задачу не остановят.
+    fn hum(engine: Arc<CallEngine>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut tick = interval(Duration::from_millis(10));
+            for start in (0..).step_by(480) {
+                tick.tick().await;
+                let samples: Vec<i16> = (start..start + 480)
+                    .map(|i| {
+                        let phase = i as f32 * TONE / SAMPLE_RATE as f32;
+                        ((phase.fract() * std::f32::consts::TAU).sin() * 12_000.0) as i16
+                    })
+                    .collect();
+                engine.send_audio(CHAT, AudioTrack::Microphone, &samples).await.unwrap();
+            }
+        })
+    }
+
+    /// Доля энергии звука, которая приходится на частоту тона: 1 — чистый тон, 0 — его нет.
+    fn purity(samples: &[f32]) -> f32 {
+        let (mut re, mut im, mut energy) = (0.0, 0.0, 0.0);
+        for (i, sample) in samples.iter().enumerate() {
+            let phase = i as f32 * TONE / SAMPLE_RATE as f32;
+            let (sin, cos) = (phase.fract() * std::f32::consts::TAU).sin_cos();
+            re += sample * cos;
+            im += sample * sin;
+            energy += sample * sample;
+        }
+        2.0 * (re * re + im * im) / (samples.len() as f32 * energy.max(1.0))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn people_hear_each_other() {
+        let mut sides = pair().await;
+        for (engine, _) in &sides {
+            engine.set_capture(CHAT, &Capture::default()).await.unwrap();
+            engine.enable_playback(CHAT).await.unwrap();
+        }
+        let voices: Vec<_> = sides.iter().map(|(engine, _)| hum(engine.clone())).collect();
+        for (_, events) in &mut sides {
+            let mut heard = Vec::new();
+            let clear = wait(events, |event| {
+                let EngineEvent::Audio(people) = event else { return None };
+                for (_, stereo) in people {
+                    assert_eq!(stereo.len(), 960, "ждём 10 мс стерео");
+                    heard.extend(stereo.chunks(2).map(|pair| f32::from(pair[0])));
+                }
+                // Начало искажено подстройкой буферов, поэтому слушаем последние 200 мс.
+                let last = &heard[heard.len().saturating_sub(9_600)..];
+                let loud = last.iter().map(|s| s.abs()).fold(0.0, f32::max) > 6_000.0;
+                let clear = purity(last);
+                (last.len() == 9_600 && loud && clear > 0.95).then_some(clear)
+            })
+            .await;
+            assert!(clear <= 1.01, "{clear}");
+        }
+        voices.iter().for_each(|voice| voice.abort());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn video_arrives_as_raw_pictures() {
+        let [(sender, _sent), (viewer, mut seen)] = pair().await;
+        viewer.enable_playback(CHAT).await.unwrap();
+        let input =
+            VideoInput { device: String::new(), width: SIZE.0 as _, height: SIZE.1 as _, fps: 30 };
+        // Так же описан показ экрана на Android: несжатые кадры от нас самих.
+        let camera =
+            VideoDescription { format: Some(Format::I420), ..video(&input, MediaSource::External) };
+        let media = MediaDescription {
+            microphone: Some(external_audio(1, VOICE_BITRATE)),
+            speaker: None,
+            camera: Some(camera),
+            screen: None,
+        };
+        Portable(sender.0.set_stream_sources(CHAT, StreamMode::Capture, &media)).await.unwrap();
+        let show = tokio::spawn(async move {
+            let luma = usize::from(SIZE.0) * usize::from(SIZE.1);
+            let mut picture = vec![GREY; luma];
+            picture.resize(luma * 3 / 2, 128);
+            let mut tick = interval(Duration::from_millis(33));
+            let start = Instant::now();
+            loop {
+                tick.tick().await;
+                let info = FrameData {
+                    absolute_capture_timestamp_ms: start.elapsed().as_millis() as i64,
+                    rotation: VideoRotation::VideoRotation0,
+                    width: SIZE.0,
+                    height: SIZE.1,
+                    codec: Codec::I420,
+                    keyframe: false,
+                };
+                let send =
+                    sender.0.send_external_frame(CHAT, StreamDevice::Camera, &picture, &info);
+                let _ = Portable(send).await;
+            }
+        });
+        let frame = wait(&mut seen, |event| match event {
+            EngineEvent::Video(frame) if matches!(frame.source, FrameSource::Remote(_)) => {
+                Some(frame)
+            }
+            _ => None,
+        })
+        .await;
+        show.abort();
+        let (width, height) = (frame.width as usize, frame.height as usize);
+        assert_eq!(frame.data.len(), width * height * 3 / 2, "{width}×{height}");
+        let middle = frame.data[width * height / 2 + width / 2];
+        assert!(middle.abs_diff(GREY) < 12, "яркость {middle} вместо {GREY}");
     }
 }

@@ -16,6 +16,7 @@ import io.github.pytgcalls.ConnectionState
 import io.github.pytgcalls.NTgCalls
 import io.github.pytgcalls.VideoRotation
 import io.github.pytgcalls.media.AudioDescription
+import io.github.pytgcalls.media.Format
 import io.github.pytgcalls.media.MediaDescription
 import io.github.pytgcalls.media.MediaSource
 import io.github.pytgcalls.media.StreamDevice
@@ -97,9 +98,10 @@ object CallBridge {
         val remote = mode == StreamMode.PLAYBACK
         if (device == StreamDevice.MICROPHONE || device == StreamDevice.SPEAKER) {
             if (remote) {
+                val sound = frames.filter { it.frame_data.codec == Codec.PCM }
                 nativeAudio(
-                    LongArray(frames.size) { frames[it].ssrc },
-                    Array(frames.size) { frames[it].data },
+                    LongArray(sound.size) { sound[it].ssrc },
+                    Array(sound.size) { sound[it].data },
                 )
             }
             return
@@ -198,12 +200,15 @@ object CallBridge {
     }
 
     private fun externalAudio(channels: Int, bitrate: Int) = AudioDescription(
-        MediaSource.EXTERNAL, SAMPLE_RATE, channels, "", true, bitrate, null, null,
+        // Без явного формата библиотека считает внешний звук уже сжатым в Opus.
+        MediaSource.EXTERNAL, SAMPLE_RATE, channels, "", true, bitrate, Format.PCM, null,
     )
 
     private fun video(source: MediaSource, width: Int, height: Int, fps: Int, input: String) =
         VideoDescription(
-            source, width, height, fps, input, true, null, null, null, null, true,
+            // То же с видео: сжатым она сочла бы и снимок экрана, и чужие кадры отдала бы сжатыми.
+            source, width, height, fps, input, true,
+            Format.I420.takeIf { source == MediaSource.EXTERNAL }, null, null, null, true,
         )
 
     @JvmStatic

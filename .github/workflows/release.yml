@@ -53,6 +53,10 @@ jobs:
           mkdir out
           find target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.exe' -o -name '*.msi' -o -name '*.sig' \) -exec cp {} out/ \;
           ls -l out
+      - name: Установить, запустить и удалить
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/check-installer.ps1 out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ matrix.name }}

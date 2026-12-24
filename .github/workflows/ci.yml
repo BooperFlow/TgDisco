@@ -91,6 +91,10 @@ jobs:
         shell: bash
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - run: cargo tauri build --debug --bundles nsis
+      - name: Установить, запустить и удалить
+        shell: pwsh
+        run: .github/check-installer.ps1 target/debug/bundle
 
   android:
     name: Android
