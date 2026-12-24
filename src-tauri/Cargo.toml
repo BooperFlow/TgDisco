@@ -34,8 +34,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-# ksni рисует значок у часов в Linux сам, без библиотеки appindicator.
-tauri = { version = "2", features = ["tray-icon", "linux-ksni"] }
+# ksni рисует значок у часов в Linux сам, без библиотеки appindicator. Версия взята из общего
+# списка намеренно: иначе сборщик пакетов увидит здесь tray-icon и потребует appindicator.
+tauri = { workspace = true, features = ["tray-icon", "linux-ksni"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"

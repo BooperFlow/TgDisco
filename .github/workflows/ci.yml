@@ -51,6 +51,9 @@ jobs:
       # На одном ядре соединение обгоняет библиотеку, и без страховки вход зависает.
       - run: taskset -c 0 cargo test -p tgd-calls joins_a_channel
       - run: cargo build -p tgdisco
+      - run: .github/setup-tools.sh
+      # Сборщик пакетов предъявляет свои требования, и узнавать о них на выпуске поздно.
+      - run: cargo tauri bundle --debug --bundles deb,rpm
       - name: Запустить на пустом столе
         run: |
           sudo apt-get install -y xvfb dbus-x11 > /dev/null
