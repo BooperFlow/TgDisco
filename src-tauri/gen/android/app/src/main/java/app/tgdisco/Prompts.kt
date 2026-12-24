@@ -30,6 +30,9 @@ internal object Prompts {
         "screen" -> screen(context)
         "overlay" -> overlay(context)
         "install" -> install(context)
+        "notifications" -> Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            granted(context, Manifest.permission.POST_NOTIFICATIONS) ||
+            ask(listOf(Manifest.permission.POST_NOTIFICATIONS)).values.any { it }
         else -> throw IllegalArgumentException("неизвестное разрешение $kind")
     }
 
@@ -81,7 +84,7 @@ internal object Prompts {
     }
 
     /** Открывает системную страницу TgDisco и ждёт возвращения с неё. */
-    private fun openSettings(context: Context, action: String) {
+    fun openSettings(context: Context, action: String) {
         val page = Intent(action, Uri.parse("package:${context.packageName}"))
         fromActivity<Unit> { activity, done -> activity.askScreen(page) { _, _ -> done(Unit) } }
     }

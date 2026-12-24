@@ -217,8 +217,20 @@ pub fn run() {
         ])
         .build(context)
         .expect("не удалось запустить TgDisco")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            // Окно закрыли, а связь и уведомления остаются; окно появится, когда его откроют.
+            #[cfg(target_os = "android")]
+            tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            #[cfg(target_os = "android")]
+            tauri::RunEvent::ActivityRequested { activity_id, .. } => {
+                let window = &app.config().app.windows[0];
+                let built = tauri::WebviewWindowBuilder::from_config(app, window)
+                    .and_then(|window| window.activity_id(activity_id).build());
+                if let Err(error) = built {
+                    tracing::error!("новое окно: {error}");
+                }
+            }
+            tauri::RunEvent::Exit => {
                 // Уходим из звонка сами, иначе «призрак» висит в канале ещё полминуты.
                 let voice = app.state::<Arc<Core>>().voice.clone();
                 tauri::async_runtime::block_on(async {
@@ -226,6 +238,7 @@ pub fn run() {
                         .await;
                 });
             }
+            _ => {}
         });
 }
 

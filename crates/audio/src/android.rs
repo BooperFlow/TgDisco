@@ -20,9 +20,12 @@ struct Java {
 
 type Notify = Box<dyn Fn() + Send + Sync>;
 
+/// Обрабатывает очередные 10 мс звука на месте.
+type Process = Box<dyn FnMut(&mut [i16]) + Send>;
+
 /// Что делать с буфером открытого потока.
 struct Endpoint {
-    run: Mutex<Box<dyn FnMut(&mut [i16]) + Send>>,
+    run: Mutex<Process>,
     failed: Notify,
 }
 

@@ -31,11 +31,12 @@ fn call<T>(action: impl FnOnce(&mut JNIEnv, &JClass) -> jni::errors::Result<T>) 
     env.with_local_frame(32, |env| -> Result<T> {
         // SAFETY: в `bridge` лежит глобальная ссылка именно на класс.
         let class = unsafe { JClass::from_raw(java.bridge.as_obj().as_raw()) };
-        action(env, &class).map_err(|error| describe(env, error))
+        action(env, &class).map_err(|error| describe_error(env, error))
     })
 }
 
-fn describe(env: &mut JNIEnv, error: jni::errors::Error) -> anyhow::Error {
+/// Текст исключения Java вместо «исключение было».
+fn describe_error(env: &mut JNIEnv, error: jni::errors::Error) -> anyhow::Error {
     if !env.exception_check().unwrap_or(false) {
         return error.into();
     }
@@ -288,6 +289,10 @@ impl CallEngine {
 /// Действия, которые есть только у Android: сервис звонка, маршрут звука, показ поверх окон.
 pub mod platform {
     use super::*;
+
+    pub fn describe(env: &mut JNIEnv, error: jni::errors::Error) -> anyhow::Error {
+        describe_error(env, error)
+    }
 
     /// Разговор для сервиса и уведомления (JSON); `None` — разговор окончен.
     pub async fn set_call_state(state: Option<String>) -> Result<()> {

@@ -73,6 +73,9 @@ enum Job {
     Message(Box<Message>),
     Read { place: Place, up_to: i32 },
     Deleted { chat: Option<i64>, ids: Vec<i32> },
+    /// Смахнули, не читая: в следующем уведомлении этих строк уже не будет.
+    #[cfg(target_os = "android")]
+    Dismissed(Place),
     Settings,
 }
 
@@ -121,6 +124,11 @@ impl Notifier {
 
     pub fn read(&self, chat: Place, up_to: i32) {
         self.push(Job::Read { place: place(chat), up_to });
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn dismissed(&self, chat: Place) {
+        self.push(Job::Dismissed(place(chat)));
     }
 
     /// Поменяли настройки либо вошли или вышли.
@@ -184,6 +192,8 @@ async fn work(core: Weak<Core>, mut jobs: mpsc::UnboundedReceiver<Job>) {
                 })
                 .await;
             }
+            #[cfg(target_os = "android")]
+            Job::Dismissed(place) => drop(cards.remove(&place)),
             Job::Settings => {
                 let settings = core.store.settings().notifications;
                 let ready = matches!(core.auth(), AuthState::Ready { .. });

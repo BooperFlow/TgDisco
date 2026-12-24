@@ -39,6 +39,7 @@ class MainActivity : TauriActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = goBack()
         })
+        if (savedInstanceState == null) Notifier.open(intent)
     }
 
     /** Страница не знает про вырез, жесты и клавиатуру — отступы даёт само окно. */
@@ -78,10 +79,17 @@ class MainActivity : TauriActivity() {
     override fun onStart() {
         super.onStart()
         Overlay.setAppVisible(this, true)
+        Notifier.visible(true)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        Notifier.open(intent)
     }
 
     override fun onStop() {
         Overlay.setAppVisible(this, false)
+        Notifier.visible(false)
         super.onStop()
     }
 
