@@ -19,7 +19,7 @@ type Shared<'a> = State<'a, Arc<Core>>;
 type Answer<T> = Result<T, String>;
 
 fn text(error: anyhow::Error) -> String {
-    tracing::debug!("{error:?}");
+    tracing::warn!("{error:#}");
     explain(&error)
 }
 
@@ -542,4 +542,13 @@ pub async fn check_update(core: Shared<'_>) -> Answer<UpdateState> {
 #[tauri::command]
 pub async fn install_update(core: Shared<'_>) -> Answer<()> {
     crate::update::install(&core).await.map_err(text)
+}
+
+// ------------------------------------------------------------ о проблемах
+
+/// Технические данные для отчёта. Показываются пользователю, сами никуда не уходят.
+#[tauri::command]
+pub async fn report(core: Shared<'_>) -> Answer<String> {
+    let core = core.inner().clone();
+    blocking(move || Ok(crate::report::compose(core.store.folder(), &core.store.settings()))).await
 }

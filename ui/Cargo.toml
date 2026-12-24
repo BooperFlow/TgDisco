@@ -12,6 +12,7 @@ tgd-shared.workspace = true
 console_error_panic_hook = "0.1"
 js-sys = "0.3"
 leptos = { version = "0.8", features = ["csr"] }
+percent-encoding = "2"
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "0.2"

@@ -177,6 +177,23 @@ export default {
     await page.until(`window.mock.calls.some(([n]) => n === "install_update")`);
   },
 
+  "отчёт: после сбоя предлагается сам, правится и открывается черновиком": async (page, assert) => {
+    await page.open("?crashed");
+    await page.click(".update-bar.crash button", "Сообщить");
+    await page.until(`document.querySelector("textarea.technical")?.value.includes("Debian 13")`);
+    assert.equal(await page.run(`!!document.querySelector(".update-bar.crash")`), false);
+    await page.shot("report");
+    await page.type(".dialog textarea", "Пропал звук & микрофон");
+    await page.click(".dialog button", "Открыть черновик");
+    await page.until(`window.mock.calls.some(([n]) => n === "plugin:opener|open_url")`);
+    const { url } = (await page.called("plugin:opener|open_url"))[0];
+    const link = new URL(url);
+    assert.equal(link.origin + link.pathname, "https://github.com/BooperFlow/TgDisco/issues/new");
+    assert.equal(link.searchParams.get("what"), "Пропал звук & микрофон");
+    assert.match(link.searchParams.get("details"), /Debian 13[^]*запись 0/);
+    assert.ok(url.length <= 7000, `ссылка слишком длинная: ${url.length}`);
+  },
+
   "оверлей: говорящие подсвечены, фон прозрачный": async (page, assert) => {
     await page.open("?window=overlay", [260, 420]);
     await page.run(`void mock.setVoice({ status: "connected", participants: mock.people.slice(0, 4).map((user, i) => ({ user, me: i === 0, muted: i === 3, camera: null, screen: null })) })`);

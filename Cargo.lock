@@ -5651,6 +5651,7 @@ dependencies = [
  "console_error_panic_hook",
  "js-sys",
  "leptos",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tgd-shared",
@@ -5667,6 +5668,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "qrcode",
+ "regex",
  "serde",
  "serde_json",
  "tauri",
@@ -5682,6 +5684,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-version",
  "zip",
 ]
 

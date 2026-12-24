@@ -64,10 +64,8 @@ fn capture(
         }
         while bytes.len() >= frame_bytes {
             let frame: Vec<u8> = bytes.drain(..frame_bytes).collect();
-            let samples: Vec<f32> = frame
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                .collect();
+            let samples: Vec<f32> =
+                frame.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
             deliver(&samples);
         }
         // В тишине событий может не быть — это не ошибка.

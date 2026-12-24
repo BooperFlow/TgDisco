@@ -5,6 +5,7 @@ mod dialogs;
 mod keys;
 mod login;
 mod overlay;
+mod report;
 mod settings;
 mod stage;
 mod state;

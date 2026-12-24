@@ -27,6 +27,10 @@ impl Store {
         Self { folder, settings: Mutex::new(settings) }
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     pub fn settings(&self) -> Settings {
         self.settings.lock().clone()
     }

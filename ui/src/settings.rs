@@ -433,6 +433,12 @@ fn AccountTab() -> impl IntoView {
                 });
             }>"Проверить сейчас"</button>
         </div>
+        <h3>"Что-то не работает?"</h3>
+        <div class="buttons start">
+            <button class="secondary" on:click=move |_| app.dialog.set(Some(Dialog::Report))>
+                "Сообщить о проблеме"
+            </button>
+        </div>
         <p class="hint">
             "TgDisco " {move || app.platform.get().version} " — неофициальный клиент Telegram с открытым кодом. "
             <a href="#" on:click=move |event| {

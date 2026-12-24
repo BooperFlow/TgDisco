@@ -66,6 +66,7 @@ pub enum Dialog {
     Cameras(Vec<VideoSource>),
     Settings(Tab),
     ApprovePlugin(PluginManifest),
+    Report,
     Picture {
         key: String,
         mime: String,

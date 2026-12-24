@@ -78,6 +78,7 @@ pub fn Sidebar() -> impl IntoView {
                     Place::Server(id) => view! { <Channels id /> }.into_any(),
                 }}
             </div>
+            <CrashBar />
             <UpdateBar />
             <VoiceBar />
             <UserBar />
@@ -270,6 +271,25 @@ fn VoiceRow(channel: VoiceChannel) -> impl IntoView {
                 }
             </For>
         </div>
+    }
+}
+
+/// Прошлый запуск закончился сбоем: предлагаем отчёт, но не настаиваем.
+#[component]
+fn CrashBar() -> impl IntoView {
+    let app = app();
+    let hidden = RwSignal::new(false);
+    view! {
+        <Show when=move || app.platform.with(|p| p.crashed) && !hidden.get()>
+            <div class="update-bar crash" role="status">
+                <span>"В прошлый раз случился сбой"</span>
+                <button on:click=move |_| {
+                    hidden.set(true);
+                    app.dialog.set(Some(Dialog::Report));
+                }>"Сообщить"</button>
+                <IconButton icon=Icon::Close label="Скрыть" on_press=move || hidden.set(true) />
+            </div>
+        </Show>
     }
 }
 

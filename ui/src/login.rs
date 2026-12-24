@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tgd_shared::AuthState;
 
 use crate::api;
-use crate::state::{App, app};
+use crate::state::{App, Dialog, app};
 
 #[component]
 pub fn Login() -> impl IntoView {
@@ -23,6 +23,9 @@ pub fn Login() -> impl IntoView {
                     AuthState::Ready { .. } => ().into_any(),
                 }}
             </section>
+            <button class="link" on:click=move |_| app.dialog.set(Some(Dialog::Report))>
+                "Не получается войти? Сообщить о проблеме"
+            </button>
         </div>
     }
 }

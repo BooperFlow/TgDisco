@@ -148,5 +148,5 @@ pub(crate) fn pcm_to_bytes(samples: &[i16]) -> Vec<u8> {
 }
 
 pub(crate) fn bytes_to_pcm(bytes: &[u8]) -> Vec<i16> {
-    bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    bytes.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b)).collect()
 }

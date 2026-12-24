@@ -25,12 +25,14 @@ mod platform;
 
 use platform::Capture;
 
+type OnSamples = Box<dyn Fn(&[i16]) + Send + Sync>;
+
 /// Куда движок отдаёт звук и новости. Вызывается из рабочих потоков.
 pub struct AudioCallbacks {
     /// Обработанный микрофон: моно, 48 кГц, 10 мс.
-    pub voice: Box<dyn Fn(&[i16]) + Send + Sync>,
+    pub voice: OnSamples,
     /// Системный звук для стрима: стерео, 48 кГц, 10 мс.
-    pub system: Box<dyn Fn(&[i16]) + Send + Sync>,
+    pub system: OnSamples,
     pub level: Box<dyn Fn(MicLevel) + Send + Sync>,
     pub devices_changed: Box<dyn Fn() + Send + Sync>,
     pub error: Box<dyn Fn(String) + Send + Sync>,

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use tgd_shared::{PluginManifest, StreamQuality, VideoSource, VideoSources};
 
 use crate::api;
+use crate::report::Report;
 use crate::settings::Settings;
 use crate::state::{App, Dialog, Place, app};
 use crate::widgets::{Icon, IconButton};
@@ -31,6 +32,9 @@ pub fn Dialogs() -> impl IntoView {
                 Dialog::Settings(tab) => ("Настройки", "wide", view! { <Settings tab /> }.into_any()),
                 Dialog::ApprovePlugin(manifest) => {
                     ("Включить плагин?", "", view! { <ApprovePlugin manifest /> }.into_any())
+                }
+                Dialog::Report => {
+                    ("Сообщить о проблеме", "", view! { <Report /> }.into_any())
                 }
                 Dialog::Picture { key, mime } => {
                     ("Фото", "picture-dialog", view! { <Picture key mime /> }.into_any())

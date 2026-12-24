@@ -95,7 +95,7 @@ impl Mixer {
                 source.playing = true;
             }
             let step = (source.volume - source.current) / FRAME as f32;
-            for pair in out.chunks_exact_mut(2) {
+            for pair in out.as_chunks_mut::<2>().0 {
                 let (Some(left), Some(right)) =
                     (source.samples.pop_front(), source.samples.pop_front())
                 else {

@@ -23,6 +23,7 @@ pub struct Core {
     pub voice: Arc<Voice>,
     pub plugins: Plugins,
     pub updates: Updates,
+    crashed: bool,
     telegram: Mutex<Option<Arc<Telegram>>>,
     auth: Mutex<AuthState>,
     /// Подключение и выход не должны идти одновременно: они делят файл сессии.
@@ -30,7 +31,12 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(app: AppHandle, data_dir: PathBuf, cache_dir: PathBuf) -> Result<Arc<Self>> {
+    pub fn new(
+        app: AppHandle,
+        data_dir: PathBuf,
+        cache_dir: PathBuf,
+        crashed: bool,
+    ) -> Result<Arc<Self>> {
         let store = Store::open(data_dir.clone());
         let emitter = app.clone();
         let voice = Voice::new(&store.settings(), Arc::new(move |event| send(&emitter, &event)))?;
@@ -42,6 +48,7 @@ impl Core {
             store,
             voice,
             updates: Updates::default(),
+            crashed,
             telegram: Mutex::default(),
             auth: Mutex::new(AuthState::Connecting),
             connecting: Default::default(),
@@ -68,6 +75,7 @@ impl Core {
             global_hotkeys: global_hotkeys(),
             overlay_on_top: overlay::stays_on_top(),
             has_builtin_api: builtin_api().is_some(),
+            crashed: self.crashed,
         }
     }
 

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Уязвимость
+    url: https://github.com/BooperFlow/TgDisco/security/advisories/new
+    about: Сообщите о ней закрыто, чтобы её не успели использовать

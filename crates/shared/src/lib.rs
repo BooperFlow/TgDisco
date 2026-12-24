@@ -128,4 +128,6 @@ pub struct PlatformInfo {
     pub overlay_on_top: bool,
     /// Вшиты ли в сборку api_id/api_hash.
     pub has_builtin_api: bool,
+    /// Прошлый запуск закончился сбоем — стоит предложить отчёт.
+    pub crashed: bool,
 }

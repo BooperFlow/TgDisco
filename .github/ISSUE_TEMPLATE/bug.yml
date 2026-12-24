@@ -1,0 +1,22 @@
+name: Что-то не работает
+description: Ошибка, сбой, пропал звук
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues видны всем. Не присылайте `api_id` и `api_hash`, коды входа, номера телефонов и чужую переписку.
+        Быстрее всего заполнить форму из приложения: «Настройки → Аккаунт → Сообщить о проблеме».
+  - type: textarea
+    id: what
+    attributes:
+      label: Что случилось
+      description: Что вы делали, что ожидали и что получилось. Повторяется ли это каждый раз?
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Технические данные
+      description: Версия, система и журнал. Приложение вставляет их само.
+      render: text

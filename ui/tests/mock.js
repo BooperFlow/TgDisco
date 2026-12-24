@@ -68,7 +68,7 @@
 
   const calls = [];
   const commands = {
-    platform: () => ({ os: "linux", mobile: false, version: "0.1.0", global_hotkeys: false, overlay_on_top: false, has_builtin_api: false }),
+    platform: () => ({ os: "linux", mobile: false, version: "0.1.0", global_hotkeys: false, overlay_on_top: false, has_builtin_api: false, crashed: new URLSearchParams(location.search).has("crashed") }),
     settings: () => state.settings,
     update_settings: ({ settings }) => void (state.settings = settings),
     auth_state: () => (auth === "api" ? { step: "need_api" } : auth === "phone" ? { step: "need_phone" } : { step: "ready", me }),
@@ -76,6 +76,7 @@
     update_state: () => state.update,
     check_update: () => state.update,
     install_update: () => null,
+    report: () => "TgDisco 0.1.0 (x86_64, релиз)\nСистема: Debian 13\n\nЖурнал, новое сверху:\n" + Array.from({ length: 200 }, (_, i) => `[${i} с] WARN tgd_audio: запись ${i}`).join("\n"),
     devices: () => ({
       inputs: [{ id: "usb", name: "Fifine USB Microphone", is_default: true }, { id: "web", name: "Встроенный микрофон", is_default: false }],
       outputs: [{ id: "hp", name: "Наушники Sony WH-1000XM4", is_default: false }, { id: "spk", name: "Колонки", is_default: true }],

@@ -4,6 +4,7 @@ mod core;
 mod hotkeys;
 mod overlay;
 mod plugins;
+mod report;
 mod store;
 mod update;
 mod video;
@@ -12,6 +13,7 @@ mod voice;
 use std::sync::Arc;
 
 use tauri::Manager;
+use tracing_subscriber::prelude::*;
 
 use crate::core::Core;
 
@@ -35,13 +37,13 @@ fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "warn,tgdisco_lib=info,tgd_audio=info,tgd_calls=info".into()),
-        )
-        .with_writer(std::io::stderr)
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "warn,tgdisco_lib=info,tgd_audio=info,tgd_calls=info".into());
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter))
+        .with(report::ToJournal)
         .init();
+    report::watch_panics();
 
     let context = tauri::generate_context!();
     #[cfg(target_os = "linux")]
@@ -59,10 +61,12 @@ pub fn run() {
         })
         .setup(|app| {
             let (data, cache) = (app.path().app_data_dir()?, app.path().app_cache_dir()?);
+            let crashed = report::open(&data);
             let handle = app.handle().clone();
             // Голосовому контроллеру при создании уже нужен рантайм.
-            let core =
-                tauri::async_runtime::block_on(async { Core::new(handle.clone(), data, cache) })?;
+            let core = tauri::async_runtime::block_on(async {
+                Core::new(handle.clone(), data, cache, crashed)
+            })?;
             app.manage(core.clone());
 
             let settings = core.store.settings();
@@ -145,6 +149,7 @@ pub fn run() {
             commands::update_state,
             commands::check_update,
             commands::install_update,
+            commands::report,
         ])
         .build(context)
         .expect("не удалось запустить TgDisco")
