@@ -138,12 +138,14 @@ form.inline input { flex: 1; }
 .rail-item.add { color: var(--accent); }
 .rail-item:hover { filter: brightness(1.15); }
 .rail-item.selected::before { content: ""; position: absolute; left: -12px; width: 4px; height: 32px; border-radius: 0 4px 4px 0; background: var(--accent); }
+.rail-item.unread:not(.selected)::before { content: ""; position: absolute; left: -12px; width: 4px; height: 8px; border-radius: 0 4px 4px 0; background: var(--text); }
 .rail-item.home.selected { background: var(--accent); color: var(--accent-ink); }
 .rail-item .badge { position: absolute; right: -5px; bottom: -4px; box-shadow: 0 0 0 3px var(--rail); }
 .live-mark { position: absolute; right: -5px; top: -5px; background: var(--accent); color: var(--accent-ink); border-radius: 50%; padding: 3px; display: flex; box-shadow: 0 0 0 3px var(--rail); }
 .live-mark .glyph { width: 12px; height: 12px; stroke-width: 2.6; }
 
 .sidebar { background: var(--side); display: flex; flex-direction: column; }
+.sidebar-scroll > .hint { padding: 8px 12px; }
 .sidebar-scroll { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
 .side-title, .main-title { height: 52px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); flex: none; }
 .side-title { margin: 0 -8px 6px; padding: 0 8px; position: sticky; top: 0; background: var(--side); z-index: 3; }

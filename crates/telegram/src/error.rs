@@ -36,6 +36,7 @@ fn rpc_text(name: &str, value: Option<u32>) -> String {
         "USER_RESTRICTED" => "Telegram временно ограничил ваш аккаунт.",
         "MESSAGE_TOO_LONG" => "Сообщение слишком длинное.",
         "MESSAGE_NOT_MODIFIED" => "Текст не изменился.",
+        "Timeout" => "Telegram не ответил вовремя. Попробуйте ещё раз.",
         "FLOOD_WAIT" | "SLOWMODE_WAIT" | "FLOOD_PREMIUM_WAIT" => {
             return format!("Слишком часто. Подождите {} с.", value.unwrap_or(1));
         }

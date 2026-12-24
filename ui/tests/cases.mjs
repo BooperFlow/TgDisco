@@ -158,6 +158,10 @@ export default {
     assert.equal(await page.run(`document.querySelector(".shell").classList.contains("detail")`), true);
     assert.equal(await back(), true);
     await page.until(`!document.querySelector(".shell").classList.contains("detail")`);
+    await page.click("[title='Куда выводить звук']");
+    await page.until(`!!document.querySelector(".popover")`);
+    assert.equal(await back(), true, "сначала закрывается меню");
+    await page.until(`!document.querySelector(".popover")`);
     assert.equal(await back(), false, "с пустого экрана сворачивается приложение");
   },
 
@@ -175,6 +179,20 @@ export default {
     await page.shot("update");
     await page.click(".update-bar button", "Перезапустить");
     await page.until(`window.mock.calls.some(([n]) => n === "install_update")`);
+  },
+
+  "меню: Esc закрывает только его, а не окно под ним": async (page, assert) => {
+    await enter(page);
+    assert.deepEqual(await page.run(`[...document.querySelectorAll(".rail-item:not(.home):not(.add)")].map((e) => [e.classList.contains("unread"), e.querySelector(".badge")?.innerText ?? null])`), [[true, null], [true, "1"]]);
+    const escape = () => page.run(`void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    await page.click("[title='Микрофон и шумодав']");
+    await page.until(`!!document.querySelector(".popover")`);
+    await escape();
+    await page.until(`!document.querySelector(".popover")`);
+    await page.click("[aria-label='Настройки']");
+    await page.until(`!!document.querySelector(".dialog")`);
+    await escape();
+    await page.until(`!document.querySelector(".dialog")`);
   },
 
   "отчёт: после сбоя предлагается сам, правится и открывается черновиком": async (page, assert) => {

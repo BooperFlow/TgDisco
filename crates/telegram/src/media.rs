@@ -51,6 +51,11 @@ impl Telegram {
         if let Ok(data) = tokio::fs::read(&path).await {
             return Ok(data);
         }
+        let _turn = self.downloads.acquire().await?;
+        // Пока ждали очереди, этот же файл мог скачать другой запрос.
+        if let Ok(data) = tokio::fs::read(&path).await {
+            return Ok(data);
+        }
         let data = match key {
             Key::Avatar { peer, photo } => {
                 let location = tl::types::InputPeerPhotoFileLocation {

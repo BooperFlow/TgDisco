@@ -116,6 +116,8 @@ pub struct App {
     pub plugins: RwSignal<Vec<PluginInfo>>,
     pub commands: RwSignal<Vec<SlashCommand>>,
     pub panel: RwSignal<Option<String>>,
+    /// Открытое всплывающее меню: его первым закрывают Esc и «Назад».
+    pub menu: RwSignal<Option<RwSignal<bool>>>,
     pub update: RwSignal<UpdateState>,
     pub dialog: RwSignal<Option<Dialog>>,
     pub toasts: RwSignal<Vec<Toast>>,
@@ -159,6 +161,7 @@ impl App {
             plugins: RwSignal::default(),
             commands: RwSignal::default(),
             panel: RwSignal::new(None),
+            menu: RwSignal::new(None),
             update: RwSignal::new(UpdateState::None),
             dialog: RwSignal::new(None),
             toasts: RwSignal::default(),
@@ -223,6 +226,16 @@ impl App {
         });
         let shown = Duration::from_secs(if error { 8 } else { 5 });
         set_timeout(move || self.toasts.update(|t| t.retain(|toast| toast.id != id)), shown);
+    }
+
+    /// Закрывает всплывающее меню, если оно открыто.
+    pub fn close_menu(self) -> bool {
+        let menu = self.menu.get_untracked();
+        if let Some(open) = menu {
+            open.try_set(false);
+            self.menu.set(None);
+        }
+        menu.is_some()
     }
 
     pub fn copy(self, text: String) {
@@ -681,7 +694,13 @@ impl App {
                     self.screen.set(Screen::Empty);
                     self.detail_open.set(false);
                 }
+                let left = state.status == VoiceStatus::Idle
+                    && self.voice.with_untracked(|v| v.status != VoiceStatus::Idle);
                 self.voice.set(state);
+                if left {
+                    // Иначе после выхода своё имя висело бы в канале до следующего опроса.
+                    self.poll_presence();
+                }
             }
             AppEvent::Speaking(ids) => self.speaking.set(ids),
             AppEvent::MicLevel(level) => self.level.set(level),

@@ -244,7 +244,20 @@ pub fn Popover(
     #[prop(optional, into)] class: String,
     children: ChildrenFn,
 ) -> impl IntoView {
+    let app = app();
     let children = StoredValue::new(children);
+    Effect::new(move |_| {
+        if open.get() {
+            app.menu.set(Some(open));
+        } else if app.menu.get_untracked() == Some(open) {
+            app.menu.set(None);
+        }
+    });
+    on_cleanup(move || {
+        if app.menu.try_get_untracked().flatten() == Some(open) {
+            app.menu.try_set(None);
+        }
+    });
     view! {
         <Show when=move || open.get()>
             <div class="popover-back" on:click=move |event| {
@@ -255,11 +268,6 @@ pub fn Popover(
                 class=format!("popover {class}")
                 tabindex="-1"
                 on:click=|event| event.stop_propagation()
-                on:keydown=move |event| {
-                    if event.key() == "Escape" {
-                        open.set(false);
-                    }
-                }
             >
                 {children.with_value(|children| children())}
             </div>

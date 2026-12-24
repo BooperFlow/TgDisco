@@ -1,8 +1,10 @@
 //! Сигнализация видеочатов: кто в звонке, как войти, что показывает.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use grammers_mtsender::InvocationError;
 use grammers_session::types::PeerKind;
 use grammers_tl_types as tl;
 use tgd_shared::User;
@@ -157,7 +159,19 @@ impl Telegram {
             block: None,
             params: tl::types::DataJson { data: params }.into(),
         };
-        let updates = self.client.invoke(&request).await?;
+        // Только что созданный видеочат у Telegram не всегда успевает подняться, и он отвечает
+        // «Timeout». Повторять безопасно: сервер узнаёт нас по тому же источнику звука.
+        let mut attempt = 1;
+        let updates = loop {
+            match self.client.invoke(&request).await {
+                Err(InvocationError::Rpc(error)) if error.code.abs() >= 500 && attempt < 4 => {
+                    tracing::warn!("вход в разговор, попытка {attempt}: {error}");
+                    tokio::time::sleep(Duration::from_secs(attempt)).await;
+                    attempt += 1;
+                }
+                answer => break answer?,
+            }
+        };
         self.connection_params(updates).await
     }
 

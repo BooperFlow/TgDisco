@@ -10,12 +10,14 @@ mod media;
 mod rooms;
 mod updates;
 
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use grammers_client::Client;
-use grammers_mtsender::{ConnectionParams, SenderPool};
+use grammers_mtsender::{AutoSleep, ConnectionParams, SenderPool};
 use grammers_session::Session;
 use grammers_session::storages::SqliteSession;
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
@@ -45,6 +47,8 @@ pub struct Telegram {
     rooms: rooms::RoomBook,
     login: tokio::sync::Mutex<auth::LoginProgress>,
     call_cache: Mutex<calls::CallCache>,
+    /// Десятки аватаров сразу Telegram отклоняет, поэтому загрузки ждут очереди.
+    downloads: tokio::sync::Semaphore,
     listeners: Arc<Listeners>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -64,7 +68,13 @@ impl Telegram {
                 .await
                 .context("не удалось открыть файл сессии")?,
         );
+        let patience = AutoSleep {
+            tries: NonZeroU32::new(5).expect("не ноль"),
+            threshold: Duration::from_secs(30),
+            io_errors_as_flood_of: Some(Duration::from_secs(1)),
+        };
         let params = ConnectionParams {
+            retry_policy: Box::new(patience),
             device_model: format!("TgDisco ({})", std::env::consts::OS),
             app_version: env!("CARGO_PKG_VERSION").into(),
             lang_code: "ru".into(),
@@ -87,6 +97,7 @@ impl Telegram {
             directory: Default::default(),
             login: Default::default(),
             call_cache: Default::default(),
+            downloads: tokio::sync::Semaphore::new(3),
             listeners: Arc::new(listeners),
             tasks: Mutex::new(vec![runner]),
         });

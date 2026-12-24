@@ -5588,7 +5588,7 @@ dependencies = [
 
 [[package]]
 name = "tgd-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -5606,7 +5606,7 @@ dependencies = [
 
 [[package]]
 name = "tgd-calls"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "jni 0.21.1",
@@ -5619,7 +5619,7 @@ dependencies = [
 
 [[package]]
 name = "tgd-shared"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -5627,7 +5627,7 @@ dependencies = [
 
 [[package]]
 name = "tgd-telegram"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5646,7 +5646,7 @@ dependencies = [
 
 [[package]]
 name = "tgd-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
@@ -5662,7 +5662,7 @@ dependencies = [
 
 [[package]]
 name = "tgdisco"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "parking_lot",

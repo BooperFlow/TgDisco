@@ -31,7 +31,7 @@ pub fn Rail() -> impl IntoView {
             <hr />
             <For
                 each=move || app.overview.get().servers
-                key=|s| (s.id, s.title.clone(), s.unread, s.avatar.clone(), s.call_active)
+                key=|s| (s.id, s.title.clone(), s.unread > 0, s.mentions, s.avatar.clone(), s.call_active)
                 let:server
             >
                 <ServerButton server />
@@ -55,11 +55,12 @@ fn ServerButton(server: Server) -> impl IntoView {
         <button
             class="rail-item"
             class:selected=move || app.place.get() == place
+            class:unread={server.unread > 0}
             title=server.title.clone()
             on:click=move |_| app.go(place)
         >
             <Avatar id=server.id name=server.title.clone() key=server.avatar.clone() />
-            <Badge count=server.unread />
+            <Badge count=server.mentions />
             {server.call_active.then(|| view! {
                 <span class="live-mark" title="Идёт голосовой чат"><Glyph icon=Icon::Speaker /></span>
             })}

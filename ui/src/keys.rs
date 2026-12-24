@@ -81,7 +81,9 @@ pub fn listen(app: App) {
 /// приложение сворачивает уже система. Событие шлёт `MainActivity.kt`.
 pub fn listen_back(app: App) {
     let _ = window_event_listener_untyped("tgd-back", move |event| {
-        if app.dialog.with_untracked(Option::is_some) {
+        if app.close_menu() {
+            // Больше ничего закрывать не нужно.
+        } else if app.dialog.with_untracked(Option::is_some) {
             app.dialog.set(None);
         } else if app.panel.with_untracked(Option::is_some) {
             app.panel.set(None);
