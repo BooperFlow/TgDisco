@@ -61,7 +61,10 @@ internal object Prompts {
         } ?: return false
         // Android 14+ разрешает захват только уже работающему сервису нужного вида.
         if (!CallService.allowProjection()) return false
-        ScreenShare.grant(context, consent)
+        // Не вышло — сервис не должен остаться с правом на захват, которого нет.
+        runCatching { ScreenShare.grant(context, consent) }
+            .onFailure { CallService.projectionEnded() }
+            .getOrThrow()
         return true
     }
 
