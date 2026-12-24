@@ -20,7 +20,7 @@
   --link: #6bd3ea;
   --danger-ink: #2b0806;
   --wave: #6d8a8a;
-  --float: #0d1315cc;
+  --float: #0d1315;
   --tint: #ffffff0d;
   --tint-more: #ffffff14;
   --groove: #ffffff2e;
@@ -41,7 +41,7 @@
   --hover: #20292c;
   --line: #20292c;
   --bubble: #14191b;
-  --float: #14191be6;
+  --float: #14191b;
 }
 :root:where([data-theme=light]) {
   --rail: #d8e2e1;
@@ -58,7 +58,7 @@
   --bubble: #fff;
   --link: #08617c;
   --wave: #92a9a7;
-  --float: #f2f6f5e6;
+  --float: #f2f6f5;
   --tint: #0b2a260d;
   --tint-more: #0b2a2614;
   --groove: #0b2a2630;

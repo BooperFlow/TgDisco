@@ -96,7 +96,7 @@ pub fn run() {
     #[cfg(not(target_os = "android"))]
     let builder = desktop_plugins(builder);
 
-    builder
+    let app = builder
         .plugin(tauri_plugin_opener::init())
         .register_uri_scheme_protocol("plugin", |context, request| {
             let core = context.app_handle().state::<Arc<Core>>();
@@ -272,30 +272,49 @@ pub fn run() {
             player::player_video,
         ])
         .build(context)
-        .expect("не удалось запустить TgDisco")
-        .run(|app, event| match event {
-            // Окно закрыли, а связь и уведомления остаются; окно появится, когда его откроют.
-            #[cfg(target_os = "android")]
-            tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
-            #[cfg(target_os = "android")]
-            tauri::RunEvent::ActivityRequested { activity_id, .. } => {
-                let window = &app.config().app.windows[0];
-                let built = tauri::WebviewWindowBuilder::from_config(app, window)
-                    .and_then(|window| window.activity_id(activity_id).build());
-                if let Err(error) = built {
-                    tracing::error!("новое окно: {error}");
-                }
+        .expect("не удалось запустить TgDisco");
+    // Окно, которое открылось раньше, чем закрылось прошлое: так Android перезапускает
+    // приложение после обновления.
+    #[cfg(target_os = "android")]
+    let mut waiting = None;
+    app.run(move |app, event| match event {
+        // Окно закрыли, а связь и уведомления остаются; окно появится, когда его откроют.
+        #[cfg(target_os = "android")]
+        tauri::RunEvent::ExitRequested { api, code: None, .. } => {
+            api.prevent_exit();
+            if let Some(activity) = waiting.take() {
+                reopen(app, activity);
             }
-            tauri::RunEvent::Exit => {
-                // Уходим из звонка сами, иначе «призрак» висит в канале ещё полминуты.
-                let voice = app.state::<Arc<Core>>().voice.clone();
-                tauri::async_runtime::block_on(async {
-                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), voice.leave())
-                        .await;
-                });
+        }
+        #[cfg(target_os = "android")]
+        tauri::RunEvent::ActivityRequested { activity_id, .. } => {
+            if app.get_webview_window("main").is_some() {
+                waiting = Some(activity_id);
+            } else {
+                reopen(app, activity_id);
             }
-            _ => {}
-        });
+        }
+        tauri::RunEvent::Exit => {
+            // Уходим из звонка сами, иначе «призрак» висит в канале ещё полминуты.
+            let voice = app.state::<Arc<Core>>().voice.clone();
+            tauri::async_runtime::block_on(async {
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(3), voice.leave()).await;
+            });
+        }
+        _ => {}
+    });
+}
+
+/// Показывает интерфейс в новом окне Android: прошлое закрыли, а программа продолжала работать.
+#[cfg(target_os = "android")]
+fn reopen(app: &tauri::AppHandle, activity: i32) {
+    let window = &app.config().app.windows[0];
+    let built = tauri::WebviewWindowBuilder::from_config(app, window)
+        .and_then(|window| window.activity_id(activity).build());
+    if let Err(error) = built {
+        tracing::error!("новое окно: {error}");
+    }
 }
 
 /// Настройки нужны ещё до запуска Tauri, поэтому путь собираем сами по тем же правилам.

@@ -15,7 +15,7 @@ use crate::api::{self, PickedFile};
 use crate::media::{RoundVideo, Sound, StickerView, clock};
 use crate::menus::MuteItems;
 use crate::player::{self, PlayerBar};
-use crate::state::{App, Dialog, History, OpenChat, Place, Screen, Target, app};
+use crate::state::{Action, App, Dialog, History, OpenChat, Place, Screen, Target, app};
 use crate::stickers::StickerPanel;
 use crate::widgets::{Glyph, Icon, IconButton, Popover, UserAvatar};
 
@@ -357,7 +357,7 @@ fn MessageRow(row: Row, draft: Draft) -> impl IntoView {
         return view! {
             {separator}
             <p class="service">
-                <strong>{message.author.name}</strong> " " {message.text} <time>{time(message.date)}</time>
+                <strong>{message.author.name}</strong> " " {message.text} " " <time>{time(message.date)}</time>
             </p>
         }
         .into_any();
@@ -484,9 +484,7 @@ fn MessageRow(row: Row, draft: Draft) -> impl IntoView {
                 })}
                 {message.outgoing.then(|| view! {
                     <IconButton icon=Icon::Trash label="Удалить" class="danger" on_press=move || {
-                        app.fetch("delete_message", json!({ "chatId": chat_id, "id": id }), move |_: Value| {
-                            app.messages.update(|m| m.retain(|m| m.id != id));
-                        });
+                        app.dialog.set(Some(Dialog::Confirm(Action::DeleteMessage { chat: chat_id, id })));
                     } />
                 })}
             </div>

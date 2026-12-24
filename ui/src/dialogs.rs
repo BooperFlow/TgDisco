@@ -327,6 +327,7 @@ fn question(action: &Action) -> &'static str {
         Action::Remove { ban: false, .. } => "Удалить из группы?",
         Action::Remove { ban: true, .. } => "Заблокировать в группе?",
         Action::Block(_) => "Заблокировать?",
+        Action::DeleteMessage { .. } => "Удалить сообщение?",
         Action::EndSession(Some(_)) => "Завершить сеанс?",
         Action::EndSession(None) => "Завершить остальные сеансы?",
         Action::DisconnectSites => "Отключить все сайты?",
@@ -356,6 +357,7 @@ fn Confirm(action: Action) -> impl IntoView {
         Action::Block(user) => {
             (format!("{} не сможет писать вам и звонить.", user.name), "Заблокировать")
         }
+        Action::DeleteMessage { .. } => ("Оно исчезнет у всех.".into(), "Удалить"),
         Action::EndSession(Some(device)) => (
             format!("{} на «{}» выйдет из вашего аккаунта.", device.app, device.device),
             "Завершить",
@@ -403,6 +405,12 @@ fn Confirm(action: Action) -> impl IntoView {
         Action::Block(user) => {
             let args = json!({ "userId": user.id, "blocked": true });
             finish(app, busy, "set_blocked", args, |_: Value| {});
+        }
+        Action::DeleteMessage { chat, id } => {
+            let args = json!({ "chatId": chat, "id": id });
+            finish(app, busy, "delete_message", args, move |_: Value| {
+                app.messages.update(|messages| messages.retain(|m| m.id != id));
+            });
         }
         Action::EndSession(device) => {
             let args = json!({ "id": device.map(|d| d.id) });

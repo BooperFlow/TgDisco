@@ -516,6 +516,21 @@ export default {
     assert.equal(await back(), false, "с пустого экрана сворачивается приложение");
   },
 
+  "сообщение: удаляется только после вопроса": async (page, assert) => {
+    await enter(page);
+    const own = `[...document.querySelectorAll(".message")].filter((m) => m.querySelector("[aria-label='Удалить']"))`;
+    await page.until(`${own}.length > 0`);
+    const before = await page.run(`document.querySelectorAll(".message").length`);
+    await page.run(`${own}[0].querySelector("[aria-label='Удалить']").click()`);
+    await page.until(`!!document.querySelector("dialog, .dialog")`);
+    await page.click("button", "Отмена");
+    assert.equal(await page.run(`window.mock.calls.some(([n]) => n === "delete_message")`), false);
+    await page.run(`${own}[0].querySelector("[aria-label='Удалить']").click()`);
+    await page.click(".danger-button", "Удалить");
+    await page.until(`window.mock.calls.some(([n]) => n === "delete_message")`);
+    await page.until(`document.querySelectorAll(".message").length === ${before - 1}`);
+  },
+
   "обновление: полоса появляется, предупреждает о звонке и ставит по кнопке": async (page, assert) => {
     await enter(page);
     assert.equal(await page.run(`!!document.querySelector(".update-bar")`), false);

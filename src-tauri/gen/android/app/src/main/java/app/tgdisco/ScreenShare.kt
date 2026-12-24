@@ -47,6 +47,10 @@ internal object ScreenShare {
         private set
     private var session: Session? = null
     private var limits = Limits(1280, 720, 30)
+
+    /** Показывают одно приложение, и сейчас оно свёрнуто: система отдаёт вместо него черноту. */
+    @Volatile
+    private var hidden = false
     private var density = DisplayMetrics.DENSITY_DEFAULT
     private lateinit var displays: DisplayManager
 
@@ -66,6 +70,10 @@ internal object ScreenShare {
         }
 
         override fun onCapturedContentResize(width: Int, height: Int) = resize(Size(width, height))
+
+        override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+            hidden = !isVisible
+        }
     }
 
     private val rotation = object : DisplayManager.DisplayListener {
@@ -84,6 +92,7 @@ internal object ScreenShare {
         val granted = checkNotNull(manager.getMediaProjection(Activity.RESULT_OK, consent)) {
             "система не отдала запись экрана"
         }
+        hidden = false
         granted.registerCallback(ending, mainThread)
         projection = granted
     }
@@ -167,6 +176,8 @@ internal object ScreenShare {
     }
 
     private fun accept(chat: Long, handler: Handler, frame: VideoFrame) {
+        // Зрители продолжают видеть последнюю картинку.
+        if (hidden) return
         // Экран может обновляться 120 раз в секунду; лишнее отбрасываем до копирования.
         val interval = 1_000_000_000L / limits.fps
         if (frame.timestampNs < nextFrameNs - interval / 4) return

@@ -76,6 +76,10 @@ pub enum Action {
         ban: bool,
     },
     Block(User),
+    DeleteMessage {
+        chat: i64,
+        id: i32,
+    },
     /// `None` — все сеансы, кроме этого.
     EndSession(Option<Device>),
     DisconnectSites,
