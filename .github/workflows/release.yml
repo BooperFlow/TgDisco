@@ -1,0 +1,135 @@
+name: Релиз
+
+# Запускается только тегом. Ключи API Telegram сюда намеренно не передаются:
+# их вводит каждый пользователь.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Версия
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Тег совпадает с версией в Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+
+  desktop:
+    name: ${{ matrix.name }}
+    needs: version
+    environment: release
+    strategy:
+      matrix:
+        include:
+          # Старая система — чтобы сборка запускалась и на дистрибутивах постарше.
+          - { name: Linux, os: ubuntu-22.04, bundles: "deb,rpm,appimage" }
+          - { name: Windows, os: windows-latest, bundles: "nsis,msi" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: .github/linux-packages.sh
+      - run: .github/setup-tools.sh
+        shell: bash
+      - run: cargo tauri build --bundles ${{ matrix.bundles }} --config src-tauri/tauri.release.conf.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Собрать файлы
+        shell: bash
+        run: |
+          mkdir out
+          find target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.exe' -o -name '*.msi' -o -name '*.sig' \) -exec cp {} out/ \;
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.name }}
+          path: out
+          if-no-files-found: error
+
+  android:
+    name: Android
+    needs: version
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: .github/setup-tools.sh
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - name: Ключ подписи
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          umask 077
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/android.jks"
+          cat > src-tauri/gen/android/key.properties <<END
+          storeFile=$RUNNER_TEMP/android.jks
+          storePassword=$PASSWORD
+          keyAlias=tgdisco
+          keyPassword=$PASSWORD
+          END
+      - name: Сборка
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo tauri android build --apk --split-per-abi --target aarch64 armv7 x86_64
+      - name: Проверить подпись и собрать файлы
+        run: |
+          mkdir out
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          for pair in arm64:arm64 arm:armv7 x86_64:x86_64; do
+            apk="out/TgDisco_${GITHUB_REF_NAME#v}_android-${pair#*:}.apk"
+            cp "$(ls src-tauri/gen/android/app/build/outputs/apk/${pair%:*}/release/*.apk)" "$apk"
+            "$tools/apksigner" verify --print-certs "$apk"
+          done
+      - name: Стереть ключ
+        if: always()
+        run: rm -f "$RUNNER_TEMP/android.jks" src-tauri/gen/android/key.properties
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android
+          path: out
+          if-no-files-found: error
+
+  publish:
+    name: Публикация
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - name: Описание для автообновления и контрольные суммы
+        run: |
+          python3 .github/manifest.py files
+          (cd files && rm -f *.sig && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" files/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "TgDisco ${GITHUB_REF_NAME#v}" --notes-file .github/RELEASE_NOTES.md

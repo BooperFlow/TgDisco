@@ -1,0 +1,66 @@
+use grammers_mtsender::InvocationError;
+
+/// Объясняет ошибку человеческим языком.
+pub fn explain(error: &anyhow::Error) -> String {
+    let invocation = error.chain().find_map(|e| e.downcast_ref::<InvocationError>());
+    match invocation {
+        Some(InvocationError::Rpc(rpc)) => rpc_text(&rpc.name, rpc.value),
+        Some(
+            InvocationError::Io(_) | InvocationError::Transport(_) | InvocationError::Dropped(_),
+        ) => "Нет связи с Telegram. Проверьте интернет или VPN.".into(),
+        _ => format!("{error:#}"),
+    }
+}
+
+fn rpc_text(name: &str, value: Option<u32>) -> String {
+    let text = match name {
+        "API_ID_INVALID" | "API_ID_PUBLISHED_FLOOD" => {
+            "Telegram не принял api_id и api_hash. Проверьте их на my.telegram.org."
+        }
+        "PHONE_NUMBER_INVALID" => "Неверный номер телефона. Введите его с кодом страны.",
+        "PHONE_NUMBER_BANNED" => "Этот номер заблокирован в Telegram.",
+        "PHONE_CODE_INVALID" | "PHONE_CODE_EMPTY" => "Неверный код.",
+        "PHONE_CODE_EXPIRED" => "Код устарел. Запросите новый.",
+        "PASSWORD_HASH_INVALID" => "Неверный пароль.",
+        "AUTH_KEY_UNREGISTERED" | "SESSION_REVOKED" => "Сеанс завершён. Войдите заново.",
+        "CHAT_ADMIN_REQUIRED" | "RIGHT_FORBIDDEN" => "Для этого нужны права администратора.",
+        "CHAT_WRITE_FORBIDDEN" | "CHAT_SEND_PLAIN_FORBIDDEN" => "Здесь нельзя писать.",
+        "TOPIC_CLOSED" => "Канал закрыт для сообщений.",
+        "GROUPCALL_FORBIDDEN" => "Голосовой чат завершён или недоступен.",
+        "GROUPCALL_NOT_MODIFIED" => "Состояние звонка не изменилось.",
+        "PARTICIPANT_JOIN_MISSING" => "Соединение со звонком потеряно.",
+        "INVITE_HASH_EXPIRED" | "INVITE_HASH_INVALID" => "Ссылка-приглашение не работает.",
+        "INVITE_REQUEST_SENT" => "Заявка отправлена, ждите одобрения.",
+        "USER_ALREADY_PARTICIPANT" => "Вы уже участник.",
+        "CHANNELS_TOO_MUCH" => "В этом аккаунте слишком много групп.",
+        "USER_RESTRICTED" => "Telegram временно ограничил ваш аккаунт.",
+        "MESSAGE_TOO_LONG" => "Сообщение слишком длинное.",
+        "MESSAGE_NOT_MODIFIED" => "Текст не изменился.",
+        "FLOOD_WAIT" | "SLOWMODE_WAIT" | "FLOOD_PREMIUM_WAIT" => {
+            return format!("Слишком часто. Подождите {} с.", value.unwrap_or(1));
+        }
+        _ => return format!("Telegram ответил ошибкой {name}"),
+    };
+    text.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context;
+    use grammers_mtsender::RpcError;
+
+    use super::*;
+
+    #[test]
+    fn finds_rpc_error_under_context() {
+        let rpc = InvocationError::Rpc(RpcError {
+            code: 420,
+            name: "FLOOD_WAIT".into(),
+            value: Some(31),
+            caused_by: None,
+        });
+        let error = Err::<(), _>(rpc).context("отправка").unwrap_err();
+        assert_eq!(explain(&error), "Слишком часто. Подождите 31 с.");
+        assert_eq!(explain(&anyhow::anyhow!("просто текст")), "просто текст");
+    }
+}

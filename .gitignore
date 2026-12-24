@@ -1,0 +1,13 @@
+/target
+/ui/dist
+/src-tauri/gen/schemas
+/src-tauri/gen/android/.gradle
+/src-tauri/gen/android/**/build
+/src-tauri/gen/android/local.properties
+/src-tauri/gen/android/key.properties
+/src-tauri/gen/android/**/jniLibs
+*.session
+*.session-*
+.env
+*.jks
+*.keystore

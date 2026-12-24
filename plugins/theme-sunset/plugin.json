@@ -1,0 +1,8 @@
+{
+  "id": "theme-sunset",
+  "name": "Тема «Закат»",
+  "version": "1.0.0",
+  "author": "TgDisco",
+  "description": "Тёплые цвета вместо морских",
+  "style": "theme.css"
+}

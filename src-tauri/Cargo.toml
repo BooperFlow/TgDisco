@@ -1,0 +1,42 @@
+[package]
+name = "tgdisco"
+description = "Голосовые каналы, стримы и чаты в духе Discord поверх Telegram"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "tgdisco_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tgd-audio.workspace = true
+tgd-calls.workspace = true
+tgd-shared.workspace = true
+tgd-telegram.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
+percent-encoding = "2"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+
+[features]
+# Включается самим Tauri CLI для сборок с вшитым интерфейсом.
+custom-protocol = ["tauri/custom-protocol"]

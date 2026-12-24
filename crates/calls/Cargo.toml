@@ -1,0 +1,22 @@
+[package]
+name = "tgd-calls"
+description = "Единый интерфейс к звонкам Telegram поверх NTgCalls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tgd-shared.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ntgcalls = "=4.0.0-rc03"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

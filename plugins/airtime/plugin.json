@@ -1,0 +1,10 @@
+{
+  "id": "airtime",
+  "name": "Эфирное время",
+  "version": "1.0.0",
+  "author": "TgDisco",
+  "description": "Панель, которая считает, кто сколько говорит в голосовом канале",
+  "main": "main.js",
+  "panel": true,
+  "permissions": ["voice.read"]
+}

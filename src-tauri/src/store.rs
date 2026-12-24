@@ -1,0 +1,115 @@
+//! Файлы настроек и ключей в папке приложения.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use parking_lot::Mutex;
+use tgd_shared::Settings;
+use tgd_telegram::ApiCredentials;
+
+pub struct Store {
+    folder: PathBuf,
+    settings: Mutex<Settings>,
+}
+
+impl Store {
+    pub fn open(folder: PathBuf) -> Self {
+        let settings = std::fs::read(folder.join("settings.json"))
+            .ok()
+            .and_then(|data| match serde_json::from_slice(&data) {
+                Ok(settings) => Some(settings),
+                Err(error) => {
+                    tracing::warn!("настройки не прочитаны, берём стандартные: {error}");
+                    None
+                }
+            })
+            .unwrap_or_default();
+        Self { folder, settings: Mutex::new(settings) }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.lock().clone()
+    }
+
+    /// Меняет настройки и сохраняет их; возвращает новое состояние.
+    pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<Settings> {
+        let mut settings = self.settings.lock();
+        change(&mut settings);
+        write_private(&self.folder.join("settings.json"), &serde_json::to_vec_pretty(&*settings)?)?;
+        Ok(settings.clone())
+    }
+
+    /// Ключи: введённые пользователем важнее вшитых в личную сборку.
+    pub fn api(&self) -> Option<ApiCredentials> {
+        std::fs::read(self.api_path())
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .or_else(builtin_api)
+    }
+
+    pub fn save_api(&self, api: &ApiCredentials) -> Result<()> {
+        write_private(&self.api_path(), &serde_json::to_vec(api)?)
+    }
+
+    pub fn forget_api(&self) {
+        let _ = std::fs::remove_file(self.api_path());
+    }
+
+    fn api_path(&self) -> PathBuf {
+        self.folder.join("api.json")
+    }
+}
+
+pub fn builtin_api() -> Option<ApiCredentials> {
+    let (id, hash) = (option_env!("TGDISCO_API_ID")?, option_env!("TGDISCO_API_HASH")?);
+    ApiCredentials::parse(id, hash).ok()
+}
+
+/// Пишет через временный файл, чтобы сбой питания не оставил половину, и закрывает от чужих.
+pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let temporary = path.with_extension("tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(&temporary)?, data)?;
+    std::fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_restart_and_stay_private() {
+        let folder = std::env::temp_dir().join(format!("tgdisco-store-{}", std::process::id()));
+        let store = Store::open(folder.clone());
+        assert_eq!(store.settings(), Settings::default());
+        store.update(|s| s.overlay.enabled = true).unwrap();
+        store
+            .update(|s| {
+                s.user_volumes.insert(42, 0.5);
+            })
+            .unwrap();
+        let hash = "0123456789abcdef0123456789abcdef";
+        store.save_api(&ApiCredentials::parse("1", hash).unwrap()).unwrap();
+
+        let reopened = Store::open(folder.clone());
+        assert!(reopened.settings().overlay.enabled);
+        assert_eq!(reopened.settings().user_volumes[&42], 0.5);
+        assert_eq!(reopened.api().unwrap().hash, hash);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(folder.join("api.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::write(folder.join("settings.json"), "{битый").unwrap();
+        assert_eq!(Store::open(folder.clone()).settings(), Settings::default());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}

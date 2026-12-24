@@ -1,0 +1,8 @@
+{
+  "id": "dice",
+  "name": "Кубики",
+  "version": "1.0.0",
+  "author": "TgDisco",
+  "description": "Команда /roll бросает кубики: /roll, /roll 20, /roll 3d6+2",
+  "main": "main.js"
+}
