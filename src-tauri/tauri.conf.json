@@ -50,7 +50,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "android": { "minSdkVersion": 26 }
+    "android": { "minSdkVersion": 26, "debugApplicationIdSuffix": ".debug" }
   },
   "plugins": {
     "updater": {

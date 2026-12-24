@@ -109,6 +109,13 @@ jobs:
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           cargo tauri android build --debug --apk --target aarch64
+      - name: Имя пакета и версия
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          aapt2="$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)"
+          "$aapt2" dump badging src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk > badging
+          head -1 badging
+          grep -q "^package: name='app.tgdisco.debug' .*versionName='$version'" badging
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-debug

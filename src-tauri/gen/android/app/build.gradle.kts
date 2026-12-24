@@ -12,7 +12,12 @@ fun properties(name: String) = Properties().apply {
     if (source.exists()) source.inputStream().use { load(it) }
 }
 
-val tauriProperties = properties("tauri.properties")
+// Версия одна на весь проект. Номер растёт вместе с ней, иначе Android не примет обновление.
+val appVersion = file("../../../../Cargo.toml").readLines()
+    .first { it.startsWith("version = ") }
+    .substringAfter('"').substringBefore('"')
+val appVersionCode = appVersion.substringBefore('-').split('.').map(String::toInt)
+    .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
 
 // Ключ подписи живёт только у того, кто выпускает релиз: в CI файл собирается из секретов,
 // в репозиторий он не попадает (см. .gitignore).
@@ -26,8 +31,8 @@ android {
         applicationId = "app.tgdisco"
         minSdk = 26
         targetSdk = 36
-        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        versionCode = appVersionCode
+        versionName = appVersion
     }
     signingConfigs {
         if (signing.containsKey("storeFile")) {

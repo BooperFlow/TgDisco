@@ -98,6 +98,10 @@ jobs:
             apk="out/TgDisco_${GITHUB_REF_NAME#v}_android-${pair#*:}.apk"
             cp "$(ls src-tauri/gen/android/app/build/outputs/apk/${pair%:*}/release/*.apk)" "$apk"
             "$tools/apksigner" verify --print-certs "$apk"
+            "$tools/aapt2" dump badging "$apk" > badging
+            head -1 badging
+            grep -q "^package: name='app.tgdisco' .*versionName='${GITHUB_REF_NAME#v}'" badging
+            if grep -q application-debuggable badging; then exit 1; fi
           done
       - name: Стереть ключ
         if: always()
