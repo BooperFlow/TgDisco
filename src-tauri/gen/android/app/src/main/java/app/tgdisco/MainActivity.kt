@@ -79,8 +79,8 @@ class MainActivity : TauriActivity() {
 
     override fun onStart() {
         super.onStart()
-        Overlay.setAppVisible(this, true)
-        Notifier.visible(true)
+        started++
+        tellVisible()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -89,9 +89,15 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onStop() {
-        Overlay.setAppVisible(this, false)
-        Notifier.visible(false)
+        started--
+        tellVisible()
         super.onStop()
+    }
+
+    /** Новое окно система показывает раньше, чем прячет прежнее, поэтому окна надо считать. */
+    private fun tellVisible() {
+        Overlay.setAppVisible(this, started > 0)
+        Notifier.visible(started > 0)
     }
 
     override fun onDestroy() {
@@ -121,6 +127,9 @@ class MainActivity : TauriActivity() {
     }
 
     companion object {
+        /** Сколько окон приложения сейчас на экране. */
+        private var started = 0
+
         var current: WeakReference<MainActivity>? = null
             private set
     }
