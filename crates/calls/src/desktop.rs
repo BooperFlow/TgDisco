@@ -324,7 +324,7 @@ impl CallEngine {
         // не отдаёт ничего. Показу экрана звук не нужен, поэтому его источник знаем сами.
         let mut sources = match listed {
             Ok(devices) => VideoSources {
-                screens: convert(devices.screen),
+                screens: name_screens(convert(devices.screen)),
                 cameras: convert(devices.camera),
                 problem: None,
             },
@@ -342,6 +342,18 @@ impl CallEngine {
         }
         Ok(sources)
     }
+}
+
+/// Библиотека называет безымянные мониторы одинаково — «Screen», и не понять, какой где.
+fn name_screens(mut screens: Vec<VideoSource>) -> Vec<VideoSource> {
+    let only = screens.len() == 1;
+    for (number, screen) in (1..).zip(&mut screens) {
+        if screen.name.is_empty() || screen.name == "Screen" {
+            screen.name =
+                if only { "Весь экран".into() } else { format!("Экран {number}") };
+        }
+    }
+    screens
 }
 
 /// Все мониторы одной картинкой: этот номер WebRTC понимает на любой системе.

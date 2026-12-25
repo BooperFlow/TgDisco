@@ -14,6 +14,8 @@ pub struct NotificationSettings {
     pub pinned: bool,
     /// Android: оставаться на связи, когда приложение закрыто.
     pub background: bool,
+    /// Числа непрочитанных в списках чатов. Без них чат просто выделен, а упоминания остаются.
+    pub counters: bool,
     /// Число непрочитанных на значке и в заголовке окна.
     pub badge: bool,
     /// Считать и чаты без звука.
@@ -29,6 +31,7 @@ impl Default for NotificationSettings {
             sound: true,
             pinned: true,
             background: true,
+            counters: true,
             badge: true,
             count_muted: false,
         }

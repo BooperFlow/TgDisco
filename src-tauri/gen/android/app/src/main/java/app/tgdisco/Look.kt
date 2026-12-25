@@ -1,8 +1,11 @@
 package app.tgdisco
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 /** Полосы системы сверху и снизу продолжают тему страницы. Зовёт Rust. */
 object Look {
@@ -17,6 +20,25 @@ object Look {
             this.light = light
             this.color = color
             MainActivity.current?.get()?.let(::apply)
+        }
+    }
+
+    /** Видео на весь экран: полосы системы прячутся, а широкий кадр поворачивает телефон набок. */
+    @JvmStatic
+    fun fullscreen(on: Boolean, wide: Boolean) {
+        mainThread.post {
+            val activity = MainActivity.current?.get() ?: return@post
+            val window = activity.window
+            val bars = WindowInsetsCompat.Type.systemBars()
+            WindowCompat.getInsetsController(window, window.decorView).run {
+                systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (on) hide(bars) else show(bars)
+            }
+            activity.requestedOrientation = when {
+                on && wide -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
         }
     }
 

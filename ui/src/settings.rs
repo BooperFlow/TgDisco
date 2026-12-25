@@ -5,12 +5,12 @@ use tgd_shared::{Corner, CustomPreset, Hotkeys, PluginInfo, PluginManifest, Voic
 
 use crate::account::{AboutTab, AccountTab};
 use crate::api;
-use crate::channels::{Microphone, NoiseChoice, PresetChips, Speakers};
 use crate::dialogs::QualityChoice;
 use crate::keys::combination;
 use crate::look::ChatsTab;
 use crate::notifications::NotificationsTab;
 use crate::privacy::{DevicesTab, PrivacyTab};
+use crate::sound::{MicTest, Microphone, NoiseChoice, PresetChips, Speakers};
 use crate::state::{Dialog, Tab, app};
 use crate::system::{StorageTab, SystemTab};
 use crate::widgets::{Glyph, Icon, IconButton, Slider, Toggle, decibels, percent};
@@ -111,22 +111,30 @@ fn VoiceTab() -> impl IntoView {
     let gate = flag(|p| p.gate);
     let gate_auto = flag(|p| p.gate_auto);
     view! {
-        <MicTest />
-        <Microphone />
-        <Speakers />
-        <h3>"Пресет голоса"</h3>
-        <PresetChips />
-        <SavePreset />
+        <h3>"Микрофон"</h3>
+        <div class="group">
+            <Microphone />
+            <MicTest />
+            <Show when=move || !app.platform.with(|p| p.mobile)>
+                <Toggle
+                    label="Говорить по нажатию"
+                    hint="Микрофон работает, пока держите клавишу. Её выбирают в разделе «Клавиши»."
+                    value=Signal::derive(move || app.settings.with(|s| s.audio.push_to_talk))
+                    on_change=move |on| app.change(|s| s.audio.push_to_talk = on)
+                />
+            </Show>
+        </div>
+        <h3>"Наушники и колонки"</h3>
+        <div class="group"><Speakers /></div>
         <h3>"Шумодав"</h3>
-        <NoiseChoice />
-        <Toggle
-            label="Говорить по нажатию"
-            hint="Микрофон работает, пока держите клавишу. Её выбирают во вкладке «Клавиши»."
-            value=Signal::derive(move || app.settings.with(|s| s.audio.push_to_talk))
-            on_change=move |on| app.change(|s| s.audio.push_to_talk = on)
-        />
-        <details>
-            <summary>"Тонкая настройка"</summary>
+        <div class="group"><div class="field"><NoiseChoice /></div></div>
+        <h3>"Пресет голоса"</h3>
+        <div class="group">
+            <div class="field"><PresetChips /></div>
+            <SavePreset />
+        </div>
+        <details class="group">
+            <summary>"Тонкая настройка голоса"</summary>
             <Slider label="Усиление микрофона" value=processing(|p| p.input_gain_db)
                 min=-20.0 max=20.0 step=1.0 format=decibels
                 on_change=move |v| edit(|p, v| p.input_gain_db = v, v) />
@@ -169,38 +177,6 @@ fn VoiceTab() -> impl IntoView {
     }
 }
 
-/// Проверка микрофона: слышно себя после обработки, видно уровни до и после.
-#[component]
-fn MicTest() -> impl IntoView {
-    let app = app();
-    let active = RwSignal::new(false);
-    on_cleanup(move || {
-        if active.get_untracked() {
-            app.act("mic_test", json!({ "active": false }));
-        }
-    });
-    let meter = move |read: fn(tgd_shared::MicLevel) -> f32| {
-        // Логарифмическая шкала: 60 дБ на всю ширину.
-        let level = read(app.level.get()).max(1e-6);
-        format!("width:{:.0}%", ((20.0 * level.log10() + 60.0) / 60.0).clamp(0.0, 1.0) * 100.0)
-    };
-    view! {
-        <div class="mic-test">
-            <button class="secondary" on:click=move |_| {
-                active.update(|a| *a = !*a);
-                app.act("mic_test", json!({ "active": active.get_untracked() }));
-            }>{move || if active.get() { "Закончить проверку" } else { "Проверить микрофон" }}</button>
-            <div class="meters" class:open=move || app.level.get().open>
-                <span>"До"</span><div class="meter"><i style=move || meter(|l| l.input)></i></div>
-                <span>"После"</span><div class="meter"><i style=move || meter(|l| l.output)></i></div>
-            </div>
-            <Show when=move || active.get()>
-                <small>"Говорите — вы услышите себя так, как слышат другие. Лучше в наушниках."</small>
-            </Show>
-        </div>
-    }
-}
-
 #[component]
 fn SavePreset() -> impl IntoView {
     let app = app();
@@ -224,7 +200,7 @@ fn SavePreset() -> impl IntoView {
             <button class="secondary" disabled=move || name.with(|n| n.trim().is_empty())>"Сохранить"</button>
         </form>
         <Show when=move || !saved().is_empty()>
-            <div class="chips">
+            <div class="field chips">
                 <For each=saved key=|p| p.name.clone() let:preset>
                     {
                         let title = preset.name.clone();
@@ -244,10 +220,12 @@ fn SavePreset() -> impl IntoView {
 fn StreamTab() -> impl IntoView {
     view! {
         <h3>"Качество стрима"</h3>
-        <QualityChoice />
-        <p class="hint">
-            "Чем выше качество, тем больше нужно исходящего канала: для 1080p и 60 кадров — от 6 Мбит/с. Если картинка рассыпается, снизьте качество."
-        </p>
+        <div class="group">
+            <div class="field">
+                <QualityChoice />
+                <small>"Чем выше качество, тем больше нужно исходящего канала: для 1080p и 60 кадров — от 6 Мбит/с. Если картинка рассыпается, снизьте качество."</small>
+            </div>
+        </div>
     }
 }
 
@@ -261,11 +239,13 @@ fn HotkeysTab() -> impl IntoView {
         } else {
             "Wayland не даёт программам ловить клавиши за пределами своего окна, поэтому здесь они работают, только пока открыт TgDisco. Чтобы работали везде, войдите в систему с сеансом X11."
         }}</p>
+        <div class="group">
         <HotkeyRow label="Микрофон" read=|h| &h.mute write=|h, v| h.mute = v />
         <HotkeyRow label="Весь звук" read=|h| &h.deafen write=|h, v| h.deafen = v />
         <HotkeyRow label="Говорить по нажатию" read=|h| &h.push_to_talk write=|h, v| h.push_to_talk = v />
         <HotkeyRow label="Выйти из канала" read=|h| &h.leave write=|h, v| h.leave = v />
         <HotkeyRow label="Оверлей" read=|h| &h.overlay write=|h, v| h.overlay = v />
+        </div>
     }
 }
 
@@ -305,7 +285,7 @@ fn HotkeyRow(
             }}</button>
             <button
                 class="link"
-                disabled=move || current().is_empty()
+                class:unseen=move || current().is_empty()
                 on:click=move |_| app.change(|s| write(&mut s.hotkeys, String::new()))
             >"Убрать"</button>
         </div>
@@ -318,6 +298,7 @@ fn OverlayTab() -> impl IntoView {
     let mobile = app.platform.with_untracked(|p| p.mobile);
     let enabled = Signal::derive(move || app.settings.with(|s| s.overlay.enabled));
     view! {
+        <div class="group">
         <Toggle
             label="Показывать оверлей"
             hint=if mobile {
@@ -333,9 +314,11 @@ fn OverlayTab() -> impl IntoView {
             value=Signal::derive(move || app.settings.with(|s| s.overlay.speaking_only))
             on_change=move |on| app.change(|s| s.overlay.speaking_only = on)
         />
+        </div>
         {(!mobile).then(|| view! {
             <h3>"Где на экране"</h3>
-            <div class="chips">
+            <div class="group">
+            <div class="field chips">
                 {Corner::ALL.map(|corner| view! {
                     <button
                         class:selected=move || app.settings.with(|s| s.overlay.corner == corner)
@@ -349,6 +332,7 @@ fn OverlayTab() -> impl IntoView {
                 min=0.2 max=1.0 step=0.05 format=percent
                 on_change=move |v| app.change(|s| s.overlay.opacity = v)
             />
+            </div>
             <Show when=move || enabled.get() && !app.platform.with(|p| p.overlay_on_top)>
                 <p class="hint warn">"Перезапустите TgDisco: на Wayland оверлей держится поверх окон только после перезапуска."</p>
             </Show>
@@ -377,16 +361,16 @@ fn PluginsTab() -> impl IntoView {
     };
     let mobile = app.platform.with_untracked(|p| p.mobile);
     view! {
-        <div class="buttons start">
-            <button on:click=install>"Установить из zip"</button>
+        <div class="group">
+            <button class="link" on:click=install>"Установить из zip"</button>
             {(!mobile).then(|| view! {
-                <button class="secondary" on:click=move |_| app.act("open_plugins_folder", json!({}))>
-                    "Открыть папку"
+                <button class="link" on:click=move |_| app.act("open_plugins_folder", json!({}))>
+                    "Открыть папку с плагинами"
                 </button>
             })}
             <button class="link" on:click=move |_| {
                 api::open_url("https://github.com/BooperFlow/TgDisco/blob/main/docs/PLUGINS.md");
-            }>"Как написать свой"</button>
+            }>"Как написать свой плагин"</button>
         </div>
         <Show when=move || app.plugins.with(Vec::is_empty)>
             <p class="hint">"Плагинов пока нет. Примеры лежат в репозитории TgDisco, в папке plugins."</p>
@@ -410,7 +394,7 @@ fn PluginRow(plugin: PluginInfo) -> impl IntoView {
     let title = format!("{} {}", manifest.name, manifest.version);
     let hint = manifest.description.clone();
     view! {
-        <div class="plugin">
+        <div class="group">
             <Toggle
                 label=title
                 hint=hint
@@ -424,7 +408,7 @@ fn PluginRow(plugin: PluginInfo) -> impl IntoView {
                 }
             />
             {needs_approval.then(|| view! {
-                <p class="hint warn">"Новая версия просит больше прав. Включите плагин заново, чтобы их увидеть."</p>
+                <small class="warn">"Новая версия просит больше прав. Включите плагин заново, чтобы их увидеть."</small>
             })}
             <button class="link danger" on:click=move |_| app.act("remove_plugin", json!({ "id": removed }))>
                 "Удалить"

@@ -67,12 +67,18 @@ pub fn NotificationsTab() -> impl IntoView {
                 {mobile.then(|| view! { <Phone /> })}
             </Show>
         </div>
-        {(!mobile).then(|| view! {
-            <h3>"Счётчик непрочитанных"</h3>
-            <div class="group">
+        <h3>"Счётчик непрочитанных"</h3>
+        <div class="group">
+            <Toggle
+                label="Числа у чатов"
+                hint="Без них непрочитанный чат просто выделен. Число останется, только если обратились лично к вам."
+                value=read(|n| n.counters)
+                on_change=move |on| change(&|n| n.counters = on)
+            />
+            {(!mobile).then(|| view! {
                 <Toggle
-                    label="Показывать на значке"
-                    hint="Число в заголовке окна и точка на значке."
+                    label="Число на значке программы"
+                    hint="Ещё в заголовке окна и у часов."
                     value=read(|n| n.badge)
                     on_change=move |on| change(&|n| n.badge = on)
                 />
@@ -83,8 +89,8 @@ pub fn NotificationsTab() -> impl IntoView {
                         on_change=move |on| change(&|n| n.count_muted = on)
                     />
                 </Show>
-            </div>
-        })}
+            })}
+        </div>
         <h3>"Уведомления из чатов"</h3>
         <p class="hint">"Это настройки аккаунта: они действуют и в самом Telegram на всех устройствах. Если к вам обратятся лично, уведомление придёт и из чата без звука."</p>
         {move || match account.get() {
@@ -101,9 +107,11 @@ pub fn NotificationsTab() -> impl IntoView {
                 </div>
             }.into_any(),
         }}
-        <button class="link danger" on:click=move |_| {
-            app.dialog.set(Some(Dialog::Confirm(Action::ResetNotifications)));
-        }>"Сбросить настройки уведомлений"</button>
+        <div class="group">
+            <button class="link danger" on:click=move |_| {
+                app.dialog.set(Some(Dialog::Confirm(Action::ResetNotifications)));
+            }>"Сбросить настройки уведомлений"</button>
+        </div>
     }
 }
 
@@ -124,12 +132,17 @@ fn Phone() -> impl IntoView {
             on_change=move |on| app.change(|s| s.notifications.background = on)
         />
         <Show when=move || background.get() && !allowed.get()>
-            <p class="hint warn">"Телефон может усыплять TgDisco ради батареи, и уведомления будут опаздывать."</p>
-            <button class="secondary" on:click=move |_| {
-                app.fetch("allow_background", json!({}), move |now: bool| {
-                    allowed.try_set(now);
-                });
-            }>"Разрешить работу в фоне"</button>
+            <div class="row">
+                <span class="row-text">
+                    "Работа в фоне"
+                    <small class="warn">"Телефон может усыплять TgDisco ради батареи, и уведомления будут опаздывать."</small>
+                </span>
+                <button class="secondary" on:click=move |_| {
+                    app.fetch("allow_background", json!({}), move |now: bool| {
+                        allowed.try_set(now);
+                    });
+                }>"Разрешить"</button>
+            </div>
         </Show>
         <button class="link" on:click=move |_| app.act("notification_settings", json!({}))>
             "Мелодия и вибрация — в настройках телефона"

@@ -2,15 +2,11 @@
 
 use leptos::prelude::*;
 use serde_json::json;
-use tgd_shared::{
-    AudioDevice, DirectChat, NoiseSuppression, Preset, TextChannel, UpdateState, VoiceChannel,
-    VoiceStatus,
-};
+use tgd_shared::{DirectChat, TextChannel, UpdateState, VoiceChannel, VoiceStatus};
 
+use crate::sound::{MicTest, Microphone, Mixer, NoiseChoice, PresetChips, Speakers};
 use crate::state::{Action, Dialog, OpenChat, Place, Screen, Tab, Target, app};
-use crate::widgets::{
-    Avatar, Badge, Glyph, Icon, IconButton, Popover, Slider, UserAvatar, percent,
-};
+use crate::widgets::{Avatar, Glyph, Icon, IconButton, Popover, Unread, UserAvatar};
 
 #[component]
 pub fn Sidebar() -> impl IntoView {
@@ -86,7 +82,7 @@ fn ArchiveList() -> impl IntoView {
                     >
                         <Avatar id name=server.title.clone() key=server.avatar />
                         <span class="direct-text"><span>{server.title}</span></span>
-                        <Badge count=server.unread />
+                        <Unread count=server.unread mentions=server.mentions />
                     </button>
                 }
             }
@@ -109,6 +105,7 @@ fn DirectRow(direct: DirectChat) -> impl IntoView {
     view! {
         <button
             class="direct"
+            class:unread={direct.unread > 0 && !direct.muted}
             class:selected=move || matches!(app.screen.get(), Screen::Chat(chat) if chat.chat_id == id)
             class:muted=direct.muted
             on:contextmenu=move |event| app.show_menu(&event, Target::Direct(id))
@@ -128,7 +125,7 @@ fn DirectRow(direct: DirectChat) -> impl IntoView {
                 <small>{direct.last_message}</small>
             </span>
             {direct.muted.then(|| view! { <Glyph icon=Icon::BellOff /> })}
-            <Badge count=direct.unread />
+            <Unread count=direct.unread />
         </button>
     }
 }
@@ -227,7 +224,10 @@ fn TextRow(channel: TextChannel) -> impl IntoView {
             <span class="hash">"#"</span>
             <span class="channel-name">{channel.name}</span>
             {channel.muted.then(|| view! { <Glyph icon=Icon::BellOff /> })}
-            <Badge count=if channel.muted { channel.mentions } else { channel.unread } />
+            <Unread
+                count=if channel.muted { channel.mentions } else { channel.unread }
+                mentions=channel.mentions
+            />
         </button>
     }
 }
@@ -273,9 +273,14 @@ fn VoiceRow(channel: VoiceChannel) -> impl IntoView {
                 {
                     let (user, muted, live) = person;
                     let id = user.id;
+                    let clicked = user.clone();
                     view! {
                         <button
                             class="voice-person"
+                            on:contextmenu=move |event| app.show_menu(&event, Target::Person {
+                                user: clicked.clone(),
+                                group: Some(server_id),
+                            })
                             class:speaking=move || mine.get() && app.speaking.with(|s| s.contains(&id))
                             on:click=move |_| app.dialog.set(Some(Dialog::Profile(id)))
                         >
@@ -390,22 +395,22 @@ fn VoiceBar() -> impl IntoView {
     }
 }
 
-/// Своя карточка: микрофон, наушники и одно окошко со всем звуком.
+/// Своя карточка: у микрофона и у наушников по стрелке со списком устройств.
 #[component]
 fn UserBar() -> impl IntoView {
     let app = app();
-    let sound = RwSignal::new(false);
+    let (mic, sound) = (RwSignal::new(false), RwSignal::new(false));
     let muted = Memo::new(move |_| app.voice.with(|v| v.muted));
     let deafened = Memo::new(move |_| app.voice.with(|v| v.deafened));
     let me = Memo::new(move |_| app.me());
-    let open_sound = move || {
+    let choose = move |list: RwSignal<bool>| {
         app.load_devices();
-        sound.set(true);
+        list.set(true);
     };
-    // Правый клик по микрофону или наушникам ведёт туда же, куда и стрелка.
-    let right_click = move |event: web_sys::MouseEvent| {
+    // Правый клик по самой кнопке ведёт туда же, куда и стрелка рядом.
+    let right_click = move |event: web_sys::MouseEvent, list| {
         event.prevent_default();
-        open_sound();
+        choose(list);
     };
     view! {
         <div class="user-bar menu-anchor">
@@ -424,7 +429,7 @@ fn UserBar() -> impl IntoView {
                     </button>
                 }
             })}
-            <div class="split" on:contextmenu=right_click>
+            <span class="split" on:contextmenu=move |event| right_click(event, mic)>
                 <IconButton
                     icon=Signal::derive(move || if muted.get() { Icon::MicOff } else { Icon::Mic })
                     label=Signal::derive(move || {
@@ -434,6 +439,11 @@ fn UserBar() -> impl IntoView {
                     class="off"
                     on_press=move || app.act("set_muted", json!({ "muted": !muted.get_untracked() }))
                 />
+                <button class="split-arrow" title="Выбрать микрофон" on:click=move |_| choose(mic)>
+                    <Glyph icon=Icon::Chevron />
+                </button>
+            </span>
+            <span class="split" on:contextmenu=move |event| right_click(event, sound)>
                 <IconButton
                     icon=Signal::derive(move || if deafened.get() { Icon::HeadphonesOff } else { Icon::Headphones })
                     label=Signal::derive(move || {
@@ -443,183 +453,37 @@ fn UserBar() -> impl IntoView {
                     class="off"
                     on_press=move || app.act("set_deafened", json!({ "deafened": !deafened.get_untracked() }))
                 />
-                <button class="split-arrow" title="Микрофон и динамики" on:click=move |_| open_sound()>
+                <button class="split-arrow" title="Выбрать наушники или колонки" on:click=move |_| choose(sound)>
                     <Glyph icon=Icon::Chevron />
                 </button>
-            </div>
+            </span>
             <IconButton
                 icon=Icon::Settings
                 label="Настройки"
                 on_press=move || app.dialog.set(Some(Dialog::Settings(None)))
             />
-            <Popover open=sound class="quick">
+            <Popover open=mic class="quick">
+                <h3>"Микрофон"</h3>
                 <Microphone />
-                <Speakers />
+                <MicTest />
                 <h3>"Шумодав"</h3>
                 <NoiseChoice />
                 <h3>"Пресет голоса"</h3>
                 <PresetChips />
                 <button class="link" on:click=move |_| {
+                    mic.set(false);
+                    app.dialog.set(Some(Dialog::Settings(Some(Tab::Voice))));
+                }>"Все настройки звука"</button>
+            </Popover>
+            <Popover open=sound class="quick">
+                <h3>"Наушники и колонки"</h3>
+                <Speakers />
+                <Mixer />
+                <button class="link" on:click=move |_| {
                     sound.set(false);
                     app.dialog.set(Some(Dialog::Settings(Some(Tab::Voice))));
-                }>"Проверить микрофон и настроить точнее"</button>
+                }>"Все настройки звука"</button>
             </Popover>
         </div>
-    }
-}
-
-/// Выпадающий список устройств. Первый пункт — «как в системе».
-#[component]
-fn DeviceSelect(
-    icon: Icon,
-    label: &'static str,
-    #[prop(into)] devices: Signal<Vec<AudioDevice>>,
-    #[prop(into)] chosen: Signal<Option<String>>,
-    on_choose: impl Fn(Option<String>) + Copy + Send + Sync + 'static,
-) -> impl IntoView {
-    let options = Memo::new(move |_| device_options(&devices.get(), chosen.get().as_deref()));
-    view! {
-        <label class="device">
-            <Glyph icon />
-            <span class="device-label">{label}</span>
-            <select
-                prop:value=move || {
-                    // Список меняется вместе с выбором, поэтому следим за обоими.
-                    options.track();
-                    chosen.get().unwrap_or_default()
-                }
-                on:change=move |event| {
-                    let id = event_target_value(&event);
-                    on_choose((!id.is_empty()).then_some(id));
-                }
-            >
-                {move || options.get().into_iter().map(|(id, name)| {
-                    let selected = chosen.get_untracked().unwrap_or_default() == id;
-                    view! { <option value=id selected=selected>{name}</option> }
-                }).collect_view()}
-            </select>
-        </label>
-    }
-}
-
-fn device_options(devices: &[AudioDevice], chosen: Option<&str>) -> Vec<(String, String)> {
-    let system = match devices.iter().find(|d| d.is_default) {
-        Some(device) => format!("Как в системе ({})", device.name),
-        None => "Как в системе".into(),
-    };
-    let mut options = vec![(String::new(), system)];
-    options.extend(devices.iter().map(|d| (d.id.clone(), d.name.clone())));
-    // Выбранное, но отключённое устройство не должно молча исчезнуть.
-    if let Some(id) = chosen
-        && devices.iter().all(|d| d.id != id)
-    {
-        options.push((id.into(), "Выбранное устройство отключено".into()));
-    }
-    options
-}
-
-#[component]
-pub fn Microphone() -> impl IntoView {
-    let app = app();
-    view! {
-        <DeviceSelect
-            icon=Icon::Mic
-            label="Микрофон"
-            devices=Signal::derive(move || app.devices.get().inputs)
-            chosen=Signal::derive(move || app.settings.with(|s| s.audio.input.clone()))
-            on_choose=move |id| app.change(|s| s.audio.input = id)
-        />
-    }
-}
-
-#[component]
-pub fn Speakers() -> impl IntoView {
-    let app = app();
-    view! {
-        <DeviceSelect
-            icon=Icon::Headphones
-            label="Динамики"
-            devices=Signal::derive(move || app.devices.get().outputs)
-            chosen=Signal::derive(move || app.settings.with(|s| s.audio.output.clone()))
-            on_choose=move |id| app.change(|s| s.audio.output = id)
-        />
-        <Slider
-            label="Громкость"
-            value=Signal::derive(move || app.settings.with(|s| s.audio.output_volume))
-            min=0.0
-            max=2.0
-            step=0.05
-            format=percent
-            on_change=move |value| app.change(|s| s.audio.output_volume = value)
-        />
-    }
-}
-
-#[component]
-pub fn NoiseChoice() -> impl IntoView {
-    let app = app();
-    view! {
-        <div class="segments">
-            {NoiseSuppression::ALL.map(|noise| view! {
-                <button
-                    class:selected=move || app.settings.with(|s| s.audio.processing.noise == noise)
-                    on:click=move |_| app.change(|s| s.audio.processing.noise = noise)
-                >{noise.label()}</button>
-            }).collect_view()}
-        </div>
-        <p class="hint">
-            {move || app.settings.with(|s| s.audio.processing.noise.description())}
-        </p>
-    }
-}
-
-#[component]
-pub fn PresetChips() -> impl IntoView {
-    let app = app();
-    view! {
-        <div class="chips">
-            {Preset::ALL.map(|preset| view! {
-                <button
-                    title=preset.description()
-                    class:selected=move || app.settings.with(|s| s.audio.processing == preset.processing())
-                    on:click=move |_| app.change(|s| s.audio.processing = preset.processing())
-                >{preset.label()}</button>
-            }).collect_view()}
-            <For
-                each=move || app.settings.get().audio.custom_presets
-                key=|p| (p.name.clone(), format!("{:?}", p.processing))
-                let:preset
-            >
-                {
-                    let (shown, applied) = (preset.processing.clone(), preset.processing);
-                    view! {
-                        <button
-                            class:selected=move || app.settings.with(|s| s.audio.processing == shown)
-                            on:click=move |_| {
-                                let processing = applied.clone();
-                                app.change(|s| s.audio.processing = processing);
-                            }
-                        >{preset.name}</button>
-                    }
-                }
-            </For>
-        </div>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unplugged_choice_stays_visible() {
-        let device =
-            |id: &str, is_default| AudioDevice { id: id.into(), name: id.into(), is_default };
-        let list = [device("usb", true), device("hp", false)];
-        let names = |chosen| {
-            device_options(&list, chosen).into_iter().map(|(_, name)| name).collect::<Vec<_>>()
-        };
-        assert_eq!(names(Some("hp")), ["Как в системе (usb)", "usb", "hp"]);
-        assert_eq!(names(Some("bt")).last().unwrap(), "Выбранное устройство отключено");
     }
 }

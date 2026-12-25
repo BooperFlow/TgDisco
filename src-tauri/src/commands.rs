@@ -433,6 +433,21 @@ pub async fn set_look(core: Shared<'_>, system: bool, light: bool, color: u32) -
     }
 }
 
+/// Видео на весь экран. `wide` — кадр шире, чем выше: это важно только телефону.
+#[tauri::command]
+pub async fn set_fullscreen(window: tauri::WebviewWindow, on: bool, wide: bool) -> Answer<()> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = window;
+        crate::look::fullscreen(on, wide).await.map_err(text)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = wide;
+        window.set_fullscreen(on).map_err(text)
+    }
+}
+
 /// Сколько непрочитанных показать на значке.
 #[tauri::command]
 pub fn set_unread(core: Shared<'_>, count: u32) {
@@ -502,12 +517,19 @@ pub async fn set_deafened(core: Shared<'_>, deafened: bool) -> Answer<()> {
 }
 
 #[tauri::command]
-pub async fn set_user_volume(core: Shared<'_>, user_id: i64, volume: f32) -> Answer<()> {
+pub async fn set_user_volume(
+    core: Shared<'_>,
+    user_id: i64,
+    volume: f32,
+    stream: bool,
+) -> Answer<()> {
     let volume = if volume.is_finite() { volume.clamp(0.0, 2.0) } else { 1.0 };
-    core.voice.set_user_volume(user_id, volume);
+    core.voice.set_user_volume(user_id, volume, stream);
     core.store
         .update(|settings| {
-            settings.user_volumes.insert(user_id, volume);
+            let volumes =
+                if stream { &mut settings.stream_volumes } else { &mut settings.user_volumes };
+            volumes.insert(user_id, volume);
         })
         .map_err(text)?;
     Ok(())

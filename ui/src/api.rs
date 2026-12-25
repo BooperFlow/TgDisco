@@ -44,6 +44,9 @@ extern "C" {
     pub fn on_plain(event: &web_sys::MouseEvent) -> bool;
     #[wasm_bindgen(js_name = clearSelection)]
     pub fn clear_selection();
+    /// Мелочи, которые нужны только этому устройству и только интерфейсу.
+    pub fn recall(key: &str) -> Option<String>;
+    pub fn remember(key: &str, value: &str);
     /// Узкое окно: список и чат показываются по очереди.
     pub fn narrow() -> bool;
     pub fn focused() -> bool;

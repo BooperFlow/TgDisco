@@ -22,6 +22,15 @@ export function listen(name, handler) {
 }
 
 /** Остальные окна — главное; на Android их имена меняются: main, main-1, … */
+// Хранилище бывает запрещено или переполнено — недавние эмодзи того не стоят.
+export function recall(key) {
+  try { return localStorage.getItem(key) ?? undefined; } catch { return undefined; }
+}
+
+export function remember(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* останется без недавних */ }
+}
+
 export function inOverlay() {
   return window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label === "overlay";
 }

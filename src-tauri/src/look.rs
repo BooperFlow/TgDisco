@@ -17,6 +17,14 @@ pub async fn set(light: bool, color: u32) -> Result<()> {
     .await
 }
 
+/// Видео на весь экран: без полос системы, широкое — поперёк телефона.
+pub async fn fullscreen(on: bool, wide: bool) -> Result<()> {
+    JAVA.call(move |env, class| {
+        env.call_static_method(class, "fullscreen", "(ZZ)V", &[on.into(), wide.into()])?.v()
+    })
+    .await
+}
+
 #[unsafe(no_mangle)]
 extern "system" fn Java_app_tgdisco_Look_nativeInit(env: JNIEnv, class: JClass) {
     JAVA.init(&env, class);

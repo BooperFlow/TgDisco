@@ -1,14 +1,19 @@
 //! Сцена голосового канала: люди, камеры и стримы.
 
+use std::time::Duration;
+
+use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
 use tgd_shared::{VideoSources, VoiceParticipant, VoiceStatus};
+use wasm_bindgen::JsCast;
 
 use crate::api;
 use crate::chat::{BackButton, PluginPanels};
+use crate::sound::PersonVolume;
 use crate::state::{App, Dialog, Target, app};
-use crate::widgets::{Glyph, Icon, IconButton, Popover, Slider, UserAvatar, Video, percent};
+use crate::widgets::{Glyph, Icon, IconButton, Popover, UserAvatar, Video};
 
 pub fn toggle_camera(app: App) {
     if app.voice.with_untracked(|v| v.camera) {
@@ -51,10 +56,8 @@ enum TileKind {
 impl Tile {
     fn key(&self) -> String {
         match &self.kind {
-            TileKind::Person => format!("p{}/{}", self.person.user.id, self.person.muted),
-            TileKind::Camera(key) => {
-                format!("c{}/{key}/{}", self.person.user.id, self.person.muted)
-            }
+            TileKind::Person => format!("p{}", self.person.user.id),
+            TileKind::Camera(key) => format!("c{}/{key}", self.person.user.id),
             TileKind::Stream(key) => format!("s{}/{key}", self.person.user.id),
         }
     }
@@ -126,6 +129,60 @@ fn TileView(tile: Tile, focused: RwSignal<Option<String>>) -> impl IntoView {
     let stream = matches!(kind, TileKind::Stream(_));
     let volume = RwSignal::new(false);
     let video = !matches!(kind, TileKind::Person);
+    // Плитка живёт дольше, чем «микрофон выключен»: полный экран от этого закрываться не должен.
+    let muted = Memo::new(move |_| {
+        app.voice.with(|v| v.participants.iter().any(|p| p.user.id == id && p.muted))
+    });
+    // Чужой стрим тяжёлый, поэтому начинается только по желанию.
+    let watching = RwSignal::new(!stream);
+    let frame = NodeRef::<html::Div>::new();
+    let full = RwSignal::new(false);
+    let idle = RwSignal::new(false);
+    let moves = StoredValue::new(0_u32);
+    // Кнопки поверх видео прячутся, если мышь или палец не двигались.
+    let wake = move || {
+        idle.set(false);
+        moves.update_value(|n| *n += 1);
+        let now = moves.get_value();
+        set_timeout(
+            move || {
+                if moves.try_get_value() == Some(now) && !volume.get_untracked() {
+                    idle.try_set(true);
+                }
+            },
+            Duration::from_millis(2500),
+        );
+    };
+    let toggle_full = move || {
+        watching.set(true);
+        full.update(|full| *full = !*full);
+        wake();
+    };
+    Effect::new(move |was: Option<bool>| {
+        let on = full.get();
+        if was.unwrap_or(false) != on {
+            // Широкое видео на телефоне удобнее смотреть, повернув его набок.
+            let canvas = frame.get_untracked().and_then(|f| f.query_selector("canvas").ok()?);
+            let canvas = canvas.and_then(|c| c.dyn_into::<web_sys::HtmlCanvasElement>().ok());
+            let wide = canvas.is_none_or(|c| c.width() >= c.height());
+            app.act("set_fullscreen", json!({ "on": on, "wide": wide }));
+        }
+        on
+    });
+    // «Назад» и Esc возвращают из полного экрана; открытая поверх громкость закрывается раньше.
+    Effect::new(move |_| {
+        if full.get() && app.menu.get().is_none() {
+            app.menu.set(Some(full));
+        }
+    });
+    on_cleanup(move || {
+        if full.try_get_untracked() == Some(true) {
+            app.act("set_fullscreen", json!({ "on": false, "wide": false }));
+        }
+        if app.menu.try_get_untracked().flatten() == Some(full) {
+            app.menu.try_set(None);
+        }
+    });
     let enlarge = move || {
         let key = key.get_value();
         focused.update(|f| *f = if f.as_ref() == Some(&key) { None } else { Some(key) });
@@ -133,23 +190,29 @@ fn TileView(tile: Tile, focused: RwSignal<Option<String>>) -> impl IntoView {
     let clicked = user.clone();
     let picture = match kind {
         TileKind::Person => view! { <UserAvatar user=user.clone() /> }.into_any(),
-        // Чужой стрим тяжёлый, поэтому начинается только по желанию.
-        TileKind::Stream(endpoint) if !me => view! { <Watched endpoint waiting=true /> }.into_any(),
-        TileKind::Camera(endpoint) if !me => {
-            view! { <Watched endpoint waiting=false /> }.into_any()
+        TileKind::Stream(endpoint) | TileKind::Camera(endpoint) if !me => {
+            view! { <Watched endpoint watching /> }.into_any()
         }
         TileKind::Camera(own) | TileKind::Stream(own) => view! { <Video key=own /> }.into_any(),
     };
     view! {
         <div
+            node_ref=frame
             class="tile menu-anchor"
+            class:full=full
+            class:idle=idle
             class:stream=stream
             class:mirror=me && !stream
             class:focused=move || focused.get().is_some_and(|f| f == key.get_value())
             class:speaking=move || !stream && app.speaking.with(|s| s.contains(&id))
+            on:mousemove=move |_| {
+                if full.get_untracked() {
+                    wake();
+                }
+            }
             on:dblclick=move |_| {
                 if video {
-                    enlarge();
+                    toggle_full();
                 } else {
                     app.dialog.set(Some(Dialog::Profile(id)));
                 }
@@ -161,7 +224,7 @@ fn TileView(tile: Tile, focused: RwSignal<Option<String>>) -> impl IntoView {
         >
             {picture}
             <footer>
-                {(person.muted && !stream).then(|| view! { <Glyph icon=Icon::MicOff /> })}
+                <Show when=move || muted.get() && !stream><Glyph icon=Icon::MicOff /></Show>
                 <span>{user.name}</span>
                 {stream.then(|| view! { <span class="on-air">"в эфире"</span> })}
             </footer>
@@ -169,25 +232,21 @@ fn TileView(tile: Tile, focused: RwSignal<Option<String>>) -> impl IntoView {
                 {(!me).then(|| view! {
                     <IconButton icon=Icon::Speaker label="Громкость" on_press=move || volume.set(true) />
                 })}
-                <IconButton icon=Icon::Expand label="Увеличить" on_press=enlarge />
+                <Show when=move || !full.get()>
+                    <IconButton icon=Icon::Focus label="Увеличить" on_press=enlarge />
+                </Show>
+                {video.then(|| view! {
+                    <IconButton
+                        icon=Icon::Expand
+                        label=Signal::derive(move || {
+                            if full.get() { "Выйти из полного экрана" } else { "На весь экран" }.to_owned()
+                        })
+                        on_press=toggle_full
+                    />
+                })}
             </div>
             <Popover open=volume class="quick">
-                <Slider
-                    label="Громкость"
-                    value=Signal::derive(move || {
-                        app.settings.with(|s| s.user_volumes.get(&id).copied().unwrap_or(1.0))
-                    })
-                    min=0.0
-                    max=2.0
-                    step=0.05
-                    format=percent
-                    on_change=move |value| {
-                        app.settings.update(|s| {
-                            s.user_volumes.insert(id, value);
-                        });
-                        app.act("set_user_volume", json!({ "userId": id, "volume": value }));
-                    }
-                />
+                <PersonVolume id label=if stream { "Звук стрима" } else { "Громкость голоса" } stream />
             </Popover>
         </div>
     }
@@ -195,9 +254,8 @@ fn TileView(tile: Tile, focused: RwSignal<Option<String>>) -> impl IntoView {
 
 /// Чужое видео: качается, только пока плитка на экране.
 #[component]
-fn Watched(endpoint: String, waiting: bool) -> impl IntoView {
+fn Watched(endpoint: String, watching: RwSignal<bool>) -> impl IntoView {
     let app = app();
-    let watching = RwSignal::new(!waiting);
     let endpoint = StoredValue::new(endpoint);
     let ask = move |active: bool| {
         let args = json!({ "endpoint": endpoint.get_value(), "active": active });

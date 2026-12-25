@@ -194,6 +194,7 @@ pub fn run() {
             commands::clear_cache,
             commands::reset_settings,
             commands::set_look,
+            commands::set_fullscreen,
             commands::set_unread,
             commands::metered,
             #[cfg(not(target_os = "android"))]

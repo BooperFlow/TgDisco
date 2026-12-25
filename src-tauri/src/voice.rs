@@ -1,6 +1,6 @@
 //! Голосовой контроллер: связывает звук, WebRTC и сигнализацию Telegram в один разговор.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -50,8 +50,26 @@ struct Live {
     session: Option<Session>,
     /// Был ли микрофон выключен до того, как заглушили всё.
     muted_before_deafen: bool,
-    volumes: std::collections::BTreeMap<i64, f32>,
+    volumes: Volumes,
     last_level: MicLevel,
+}
+
+/// Громкость людей и, отдельно, звука их стримов.
+#[derive(Default)]
+struct Volumes {
+    voice: BTreeMap<i64, f32>,
+    stream: BTreeMap<i64, f32>,
+}
+
+impl Volumes {
+    /// Что и как громко играть от этого человека.
+    fn of(&self, person: &CallParticipant) -> impl Iterator<Item = (u32, f32)> {
+        let volume =
+            |known: &BTreeMap<i64, f32>| known.get(&person.user.id).copied().unwrap_or(1.0);
+        let stream = person.screen.as_ref().and_then(|s| s.audio_ssrc);
+        let stream = stream.map(|ssrc| (ssrc, volume(&self.stream)));
+        std::iter::once((person.ssrc, volume(&self.voice))).chain(stream)
+    }
 }
 
 struct Session {
@@ -128,7 +146,13 @@ impl Voice {
             emit,
             telegram: Mutex::default(),
             operation: AsyncMutex::default(),
-            live: Mutex::new(Live { volumes: settings.user_volumes.clone(), ..Default::default() }),
+            live: Mutex::new(Live {
+                volumes: Volumes {
+                    voice: settings.user_volumes.clone(),
+                    stream: settings.stream_volumes.clone(),
+                },
+                ..Default::default()
+            }),
             #[cfg(target_os = "android")]
             phone,
         });
@@ -433,15 +457,14 @@ impl Voice {
         Ok(())
     }
 
-    pub fn set_user_volume(&self, user: i64, volume: f32) {
+    /// `stream` — менять громкость не голоса, а звука стрима.
+    pub fn set_user_volume(&self, user: i64, volume: f32, stream: bool) {
         let mut live = self.live.lock();
-        live.volumes.insert(user, volume);
-        let person = live.session.as_ref().and_then(|s| s.people.get(&user));
-        if let Some(person) = person {
+        let volumes = if stream { &mut live.volumes.stream } else { &mut live.volumes.voice };
+        volumes.insert(user, volume);
+        if let Some(person) = live.session.as_ref().and_then(|s| s.people.get(&user)) {
             let mut mixer = self.audio.mixer();
-            for ssrc in person_ssrcs(person) {
-                mixer.set_volume(ssrc, volume);
-            }
+            live.volumes.of(person).for_each(|(ssrc, volume)| mixer.set_volume(ssrc, volume));
         }
     }
 
@@ -812,7 +835,7 @@ impl Voice {
                         continue;
                     }
                     if let Some(gone) = session.people.remove(&id) {
-                        person_ssrcs(&gone).for_each(|ssrc| mixer.remove(ssrc));
+                        live.volumes.of(&gone).for_each(|(ssrc, _)| mixer.remove(ssrc));
                     }
                     continue;
                 }
@@ -824,8 +847,8 @@ impl Voice {
                     }
                     live.state.muted_by_admin = blocked;
                 } else {
-                    let volume = live.volumes.get(&id).copied().unwrap_or(1.0);
-                    person_ssrcs(&person).for_each(|ssrc| mixer.set_volume(ssrc, volume));
+                    let volumes = live.volumes.of(&person);
+                    volumes.for_each(|(ssrc, volume)| mixer.set_volume(ssrc, volume));
                 }
                 session.people.insert(id, person);
             }
@@ -872,11 +895,6 @@ impl Voice {
     fn notice(&self, error: bool, text: &str) {
         (self.emit)(AppEvent::Notice { error, text: text.into() });
     }
-}
-
-fn person_ssrcs(person: &CallParticipant) -> impl Iterator<Item = u32> + '_ {
-    let screen = person.screen.as_ref().and_then(|s| s.audio_ssrc);
-    std::iter::once(person.ssrc).chain(screen)
 }
 
 fn endpoints<'a>(people: impl Iterator<Item = &'a CallParticipant>) -> Vec<String> {

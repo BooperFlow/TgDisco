@@ -140,7 +140,8 @@ export default {
     await page.run(`void document.querySelector(".sticker").scrollIntoView()`);
     await page.until(painted, "оранжевый квадрат посередине");
     assert.equal(await page.run(`[...document.querySelectorAll(".text.big")].some((e) => e.innerText === "🦊")`), true);
-    await page.click("[aria-label='Стикеры']");
+    await page.click("[aria-label='Эмодзи и стикеры']");
+    await page.click(".panel-tabs button", "Стикеры");
     await page.until(`document.querySelectorAll(".sticker-grid button").length === 24`, "пустые «Недавние» пропускаются");
     assert.equal(await page.text(".sticker-tabs .selected"), "Коты");
     await page.until(`!!document.querySelector(".sticker-grid img")`);
@@ -288,18 +289,104 @@ export default {
 
   "звук: быстрая смена устройства и пресета": async (page, assert) => {
     await enter(page);
-    await page.click(".split-arrow");
+    // У микрофона и у наушников свои списки: до любого устройства два нажатия.
+    await page.click("[title='Выбрать микрофон']");
     await page.shot("quick-input");
-    // Firefox не отдаёт видимый текст закрытого списка, поэтому читаем сами варианты.
-    assert.match(
-      await page.run(`document.querySelector(".popover .device select").textContent`),
-      /Как в системе \(Fifine USB Microphone\)/,
-    );
-    await page.run(`(() => { const e = document.querySelector(".popover .device select"); e.value = "web"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    assert.match(await page.text(".popover .devices .selected"), /Как в системе\s+Fifine USB Microphone/);
+    await page.click(".popover .devices button", "Встроенный микрофон");
     await page.click(".popover .chips button", "Шумное место");
     await page.until(`window.mock.calls.some(([n]) => n === "update_settings")`);
     await page.until(`mock.state.settings.audio.input === "web" && mock.state.settings.audio.processing.noise === "maximum"`);
     assert.equal(await page.text(".popover .segments .selected"), "Максимум");
+    await page.click(".popover-back");
+    await page.click("[title='Выбрать наушники или колонки']");
+    await page.shot("quick-output");
+    assert.match(await page.text(".popover .devices .selected"), /Наушники Sony/);
+    await page.click(".popover .devices button", "Как в системе");
+    await page.until(`mock.state.settings.audio.output === null`);
+  },
+
+  "громкость: у каждого своя, а у стрима отдельная": async (page, assert) => {
+    await enter(page);
+    await page.click(".channel.voice", "Общий");
+    await page.until(`document.querySelectorAll(".tile").length === 5`, "плитки");
+    const turn = (where, index, value) => page.run(`(() => { const e = document.querySelectorAll("${where} .volume input")[${index}]; e.value = "${value}"; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    const last = async () => { const [, a] = (await page.run(`window.mock.calls.filter(([n]) => n === "set_user_volume")`)).at(-1); return [a.userId, a.volume, a.stream]; };
+    const rows = `[...document.querySelectorAll(".voice-person")]`;
+    const kostya = await page.run(`${rows}.findIndex((e) => e.textContent.includes("Костя"))`);
+    await page.run(`void ${rows}[${kostya}].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 200, clientY: 300 }))`);
+    await page.until(`document.querySelectorAll(".context-menu .volume").length === 2`, "голос и стрим");
+    await page.shot("person-volume");
+    await turn(".context-menu", 0, 0.5);
+    const [id] = await last();
+    assert.deepEqual(await last(), [id, 0.5, false]);
+    await turn(".context-menu", 1, 1.5);
+    assert.deepEqual(await last(), [id, 1.5, true]);
+    assert.ok(await page.run(`!!document.querySelector(".context-menu")`), "ползунок не закрывает меню");
+    await page.click(".popover-back.over");
+    await page.click("[title='Выбрать наушники или колонки']");
+    await page.until(`document.querySelectorAll(".mixer .volume").length === 4`, "трое собеседников и стрим");
+    await page.shot("mixer");
+    assert.match(await page.text(".mixer"), /50 %[^]*150 %/);
+    await page.click(".mixer .volume .icon-button");
+    assert.equal((await last())[1], 0);
+    await page.click(".mixer .volume .icon-button");
+    assert.notEqual((await last())[1], 0, "возвращается прежняя громкость");
+  },
+
+  "стрим: на весь экран и со звуком": async (page, assert) => {
+    await enter(page);
+    await page.click(".channel.voice", "Общий");
+    await page.until(`document.querySelectorAll(".tile").length === 5`, "плитки");
+    await page.click(".tile.stream [title='На весь экран']");
+    await page.until(`document.querySelector(".tile.full canvas")`, "стрим сам начинает показ");
+    await page.until(`window.mock.calls.some(([n, a]) => n === "set_fullscreen" && a.on && a.wide)`);
+    const box = await page.run(`(() => { const r = document.querySelector(".tile.full").getBoundingClientRect(); return [r.x, r.y, r.width === innerWidth, r.height === innerHeight]; })()`);
+    assert.deepEqual(box, [0, 0, true, true]);
+    await page.shot("stream-full");
+    await page.key("body", "Escape");
+    await page.until(`!document.querySelector(".tile.full")`, "Esc возвращает обратно");
+    await page.until(`window.mock.calls.filter(([n, a]) => n === "set_fullscreen" && !a.on).length === 1`);
+    await page.click("[aria-label='Начать стрим']");
+    await page.until(`document.querySelector(".dialog .devices .selected")`, "источники");
+    await page.shot("stream-dialog");
+    if (!(await page.run(`document.querySelector(".dialog .switch").checked`))) await page.click(".dialog .switch");
+    await page.click(".dialog form > button", "В эфир");
+    await page.until(`window.mock.calls.some(([n, a]) => n === "start_screen" && a.systemAudio === "mon")`, "звук включён переключателем");
+  },
+
+  "эмодзи: панель, поиск, подсказки и все реакции": async (page, assert) => {
+    await enter(page);
+    await page.click(".channel", "общий");
+    await page.until(`document.querySelector(".composer textarea")`);
+    const value = () => page.run(`document.querySelector(".composer textarea").value`);
+    const type = (where, text) => page.run(`(() => { const e = document.querySelector("${where}"); e.value = ${JSON.stringify(text)}; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await type(".composer textarea", "привет мир");
+    await page.run(`void document.querySelector(".composer textarea").setSelectionRange(6, 6)`);
+    await page.click("[aria-label='Эмодзи и стикеры']");
+    await page.until(`document.querySelectorAll(".emoji-cells button").length > 1800`, "все эмодзи");
+    await page.shot("emoji-panel");
+    await type(".emoji-search", "огонь");
+    await page.until(`document.querySelector(".emoji-cells button")?.textContent === "🔥"`, "поиск по-русски");
+    await page.click(".emoji-cells button");
+    await page.click(".emoji-cells button");
+    assert.equal(await value(), "привет🔥🔥 мир", "вставка там, где был курсор");
+    await page.click(".popover-back");
+    await page.click("[aria-label='Эмодзи и стикеры']");
+    assert.match(await page.text(".emoji-grid h3"), /Недавние/);
+    await page.click(".popover-back");
+    await type(".composer textarea", "ура :огон");
+    await page.until(`document.querySelector(".emoji-hints .selected")?.textContent.includes("🔥")`, "подсказка");
+    await page.shot("emoji-hints");
+    await page.key(".composer textarea", "Enter");
+    assert.equal(await value(), "ура 🔥 ");
+    assert.equal((await page.called("send_text")).length, 0, "Enter выбрал подсказку, а не отправил");
+    await page.run(`void document.querySelector(".message [aria-label='Реакция']").click()`);
+    await page.click("[title='Все реакции']");
+    await page.until(`document.querySelectorAll(".all-reactions button").length === 73`);
+    await page.shot("reactions-all");
+    await page.click(".all-reactions button", "🦄");
+    await page.until(`window.mock.calls.some(([n, a]) => n === "react" && a.emoji === "🦄")`);
   },
 
   "настройки: все вкладки, оверлей, горячая клавиша": async (page, assert) => {
@@ -345,6 +432,19 @@ export default {
     await page.until(`mock.state.account.scopes[1].exceptions.length === 0 && document.querySelector(".settings nav .selected")?.textContent.includes("Уведомления")`, "сброс и возврат в раздел");
   },
 
+  "счётчики: числа у чатов выключаются, выделение остаётся": async (page, assert) => {
+    await page.open();
+    await page.until(`document.querySelector(".direct .badge") && document.querySelector(".home .badge")`, "числа есть");
+    await page.click("[aria-label='Настройки']");
+    await page.click(".settings nav button", "Уведомления");
+    await page.click(".settings-page label.row", "Числа у чатов");
+    await page.until(`mock.state.settings.notifications.counters === false`);
+    await page.key("body", "Escape");
+    await page.until(`!document.querySelector(".direct .badge, .home .badge")`, "чисел нет");
+    assert.ok(await page.run(`!!document.querySelector(".direct.unread") && !!document.querySelector(".home.unread")`), "непрочитанное выделено");
+    await page.shot("no-counters");
+  },
+
   "приватность: исключения, сроки, сайты": async (page, assert) => {
     await enter(page);
     await page.click("[aria-label='Настройки']");
@@ -370,8 +470,9 @@ export default {
     await enter(page);
     await page.click("[aria-label='Настройки']");
     await page.click(".settings nav button", "Данные и память");
-    await page.click(".settings-page button", "Очистить 759.0 МБ");
-    await page.until(`document.querySelector(".settings-page").textContent.includes("Очистить 0 Б")`);
+    await page.until(`document.querySelector(".settings-page").textContent.includes("Всего 759.0 МБ")`);
+    await page.click(".settings-page button", "Очистить");
+    await page.until(`document.querySelector(".settings-page").textContent.includes("Всего 0 Б")`);
     await page.click(".settings-page button", "Выбрать");
     await page.until(`mock.state.settings.storage?.downloads === "/media/диск/Видео"`);
     await page.open("?auth=phone");
@@ -523,9 +624,9 @@ export default {
     await page.open("?known");
     const names = `[...document.querySelectorAll(".rail > .rail-item[title]")].filter((e) => !e.matches(".home, .add")).map((e) => e.title)`;
     await page.until(`(${names}).length === 2 && !document.querySelector(".spinner")`, "прошлый список");
-    assert.equal(await page.run(`!!document.querySelector(".rail-item.unread")`), false);
+    assert.equal(await page.run(`!!document.querySelector(".rail-item.unread:not(.home)")`), false);
     await page.run(`void mock.answer()`);
-    await page.until(`(${names}).length === 3 && !!document.querySelector(".rail-item.unread")`, "свежий список");
+    await page.until(`(${names}).length === 3 && !!document.querySelector(".rail-item.unread:not(.home)")`, "свежий список");
   },
 
   "окно, открытое заново: всё то же, что в первом": async (page) => {

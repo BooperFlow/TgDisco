@@ -104,6 +104,10 @@ pub struct Settings {
     pub stream: StreamQuality,
     /// Громкость конкретных людей, 1.0 = 100 %.
     pub user_volumes: BTreeMap<i64, f32>,
+    /// Громкость звука их стримов: музыка и игра почти всегда громче голоса.
+    pub stream_volumes: BTreeMap<i64, f32>,
+    /// Начинать стрим со звуком. В Linux система отдаёт весь звук разом, и зрители слышали бы себя.
+    pub stream_sound: bool,
     pub overlay: OverlaySettings,
     pub notifications: NotificationSettings,
     /// Папки серверов в левой полосе, как в Discord. С папками Telegram не связаны.
@@ -127,6 +131,8 @@ impl Default for Settings {
             hotkeys: Hotkeys::default(),
             stream: StreamQuality::P720F30,
             user_volumes: BTreeMap::new(),
+            stream_volumes: BTreeMap::new(),
+            stream_sound: !cfg!(target_os = "linux"),
             overlay: OverlaySettings::default(),
             notifications: NotificationSettings::default(),
             folders: Vec::new(),

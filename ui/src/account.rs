@@ -48,11 +48,13 @@ pub fn AccountTab() -> impl IntoView {
         })}
         {move || match profile.get() {
             None => view! { <div class="spinner"></div> }.into_any(),
-            Some(profile) => view! { <ProfileForm profile /> }.into_any(),
+            Some(profile) => view! { <div class="group"><ProfileForm profile /></div> }.into_any(),
         }}
-        <button class="danger-button" on:click=move |_| {
-            app.dialog.set(Some(Dialog::Confirm(Action::LogOut)));
-        }>"Выйти из аккаунта"</button>
+        <div class="group">
+            <button class="link danger" on:click=move |_| {
+                app.dialog.set(Some(Dialog::Confirm(Action::LogOut)));
+            }>"Выйти из аккаунта"</button>
+        </div>
     }
 }
 
@@ -142,22 +144,26 @@ fn ProfileForm(profile: OwnProfile) -> impl IntoView {
 pub fn AboutTab() -> impl IntoView {
     let app = app();
     view! {
-        <p>"TgDisco " {move || app.platform.get().version}</p>
-        <p class="hint">
-            "Неофициальный клиент Telegram с открытым кодом. Сессия и ключи API хранятся только на этом устройстве. "
-            <a href="#" on:click=move |event| {
-                event.prevent_default();
-                api::open_url("https://github.com/BooperFlow/TgDisco");
-            }>"Исходники на GitHub"</a>
-        </p>
+        <div class="group">
+            <div class="row">
+                <span class="row-text">
+                    "TgDisco"
+                    <small>"Неофициальный клиент Telegram с открытым кодом. Сессия и ключи API хранятся только на этом устройстве."</small>
+                </span>
+                <span>{move || app.platform.get().version}</span>
+            </div>
+            <button class="link" on:click=move |_| api::open_url("https://github.com/BooperFlow/TgDisco")>
+                "Исходники на GitHub"
+            </button>
+        </div>
         <h3>"Обновления"</h3>
-        <Toggle
-            label="Скачивать обновления автоматически"
-            value=Signal::derive(move || app.settings.with(|s| s.auto_update))
-            on_change=move |on| app.change(|s| s.auto_update = on)
-        />
-        <div class="buttons start">
-            <button class="secondary" on:click=move |_| {
+        <div class="group">
+            <Toggle
+                label="Скачивать автоматически"
+                value=Signal::derive(move || app.settings.with(|s| s.auto_update))
+                on_change=move |on| app.change(|s| s.auto_update = on)
+            />
+            <button class="link" on:click=move |_| {
                 app.fetch("check_update", json!({}), move |state: UpdateState| {
                     if state == UpdateState::None {
                         app.toast(false, "У вас последняя версия");
@@ -167,14 +173,11 @@ pub fn AboutTab() -> impl IntoView {
         </div>
         // Список каналов с такой же полосой сейчас закрыт настройками.
         <crate::channels::UpdateBar />
-        <h3>"Что-то не работает?"</h3>
-        <div class="buttons start">
-            <button class="secondary" on:click=move |_| app.dialog.set(Some(Dialog::Report))>
+        <h3>"Если что-то не так"</h3>
+        <div class="group">
+            <button class="link" on:click=move |_| app.dialog.set(Some(Dialog::Report))>
                 "Сообщить о проблеме"
             </button>
-        </div>
-        <h3>"Сброс"</h3>
-        <div class="buttons start">
             <button class="link danger" on:click=move |_| {
                 app.dialog.set(Some(Dialog::Confirm(Action::ResetSettings)));
             }>"Вернуть настройки к исходным"</button>

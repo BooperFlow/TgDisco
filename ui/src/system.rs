@@ -48,25 +48,32 @@ pub fn StorageTab() -> impl IntoView {
                 let total = usage.total().max(1) as f64;
                 let part = move |size: u64| format!("width:{:.1}%", size as f64 / total * 100.0);
                 view! {
-                    <div class="usage" aria-hidden="true">
-                        <i style=part(usage.media)></i>
-                        <i style=part(usage.avatars)></i>
-                        <i style=part(usage.stickers)></i>
-                    </div>
-                    <div class="legend">
-                        <span>"Фото, видео и файлы: " {file_size(usage.media)}</span>
-                        <span>"Аватары: " {file_size(usage.avatars)}</span>
-                        <span>"Стикеры: " {file_size(usage.stickers)}</span>
-                    </div>
-                    <div class="buttons start">
-                        <button class="secondary" disabled=move || busy.get() || usage.total() == 0 on:click=clear>
-                            "Очистить " {file_size(usage.total())}
-                        </button>
+                    <div class="group">
+                        <div class="field">
+                            <div class="usage" aria-hidden="true">
+                                <i style=part(usage.media)></i>
+                                <i style=part(usage.avatars)></i>
+                                <i style=part(usage.stickers)></i>
+                            </div>
+                            <div class="legend">
+                                <span>"Фото, видео и файлы: " {file_size(usage.media)}</span>
+                                <span>"Аватары: " {file_size(usage.avatars)}</span>
+                                <span>"Стикеры: " {file_size(usage.stickers)}</span>
+                            </div>
+                        </div>
+                        <div class="row">
+                            <span class="row-text">
+                                "Всего " {file_size(usage.total())}
+                                <small>"Это остаётся в облаке Telegram и загрузится снова, когда понадобится."</small>
+                            </span>
+                            <button class="secondary" disabled=move || busy.get() || usage.total() == 0 on:click=clear>
+                                "Очистить"
+                            </button>
+                        </div>
                     </div>
                 }.into_any()
             }
         }}
-        <p class="hint">"Всё это остаётся в облаке Telegram и загрузится снова, когда понадобится."</p>
         <div class="group">
             <Choice
                 label="Хранить загруженное"
@@ -116,7 +123,7 @@ pub fn StorageTab() -> impl IntoView {
             })}
         </div>
         <h3>"Прокси"</h3>
-        <ProxyForm />
+        <div class="group"><ProxyForm /></div>
     }
 }
 

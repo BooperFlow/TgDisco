@@ -12,6 +12,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{KeyboardEvent, MouseEvent};
 
 use crate::api::{self, PickedFile};
+use crate::emoji::{self, EmojiPanel};
 use crate::media::{RoundVideo, Sound, StickerView, clock};
 use crate::menus::MuteItems;
 use crate::player::{self, PlayerBar};
@@ -368,7 +369,7 @@ fn MessageRow(row: Row, draft: Draft) -> impl IntoView {
         let emoji = (!mine).then_some(emoji);
         app.act("react", json!({ "chatId": chat_id, "id": id, "emoji": emoji }));
     };
-    let picker = RwSignal::new(false);
+    let (picker, all_reactions) = (RwSignal::new(false), RwSignal::new(false));
     let (to_reply, to_edit) = (message.clone(), message.clone());
     let double_reply = message.clone();
     let mine: Vec<String> =
@@ -469,14 +470,29 @@ fn MessageRow(row: Row, draft: Draft) -> impl IntoView {
                 })}
             </div>
             <div class="message-tools menu-anchor">
-                <IconButton icon=Icon::Smile label="Реакция" on_press=move || picker.set(true) />
+                <IconButton icon=Icon::Smile label="Реакция" on_press=move || {
+                    all_reactions.set(false);
+                    picker.set(true);
+                } />
                 <Popover open=picker class="reaction-picker">
-                    {QUICK_REACTIONS.map(|emoji| view! {
-                        <button on:click=move |_| {
-                            picker.set(false);
-                            react(emoji.into(), false);
-                        }>{emoji}</button>
-                    }).collect_view()}
+                    {move || {
+                        let button = |emoji: &'static str| view! {
+                            <button on:click=move |_| {
+                                picker.set(false);
+                                react(emoji.into(), false);
+                            }>{emoji}</button>
+                        };
+                        if all_reactions.get() {
+                            let list = emoji::REACTIONS.split(' ').map(button).collect_view();
+                            return view! { <div class="all-reactions">{list}</div> }.into_any();
+                        }
+                        view! {
+                            {QUICK_REACTIONS.map(button).collect_view()}
+                            <button title="Все реакции" on:click=move |_| all_reactions.set(true)>
+                                <Glyph icon=Icon::Plus />
+                            </button>
+                        }.into_any()
+                    }}
                 </Popover>
                 <IconButton icon=Icon::Reply label="Ответить" on_press=move || reply_to(&to_reply) />
                 {(message.outgoing && !message.text.is_empty()).then(|| view! {
@@ -672,6 +688,30 @@ fn focus(draft: Draft) {
     });
 }
 
+/// Правит текст там, где стоит курсор: `edit` получает текст и границы выделения в байтах,
+/// а возвращает новый текст и место курсора.
+fn edit_at_cursor(
+    draft: Draft,
+    focused: bool,
+    edit: impl FnOnce(&str, usize, usize) -> (String, usize),
+) {
+    let Some(input) = draft.input.get_untracked() else { return };
+    let text = draft.text.get_untracked();
+    let place =
+        |units: Option<u32>| units.map_or(text.len(), |units| emoji::bytes(&text, units as usize));
+    let from = place(input.selection_start().ok().flatten());
+    let to = place(input.selection_end().ok().flatten());
+    let (new, cursor) = edit(&text, from, to);
+    let cursor = emoji::units(&new, cursor) as u32;
+    // Сразу в поле, чтобы следующая вставка попала после этой, а не в конец.
+    input.set_value(&new);
+    let _ = input.set_selection_range(cursor, cursor);
+    draft.text.set(new);
+    if focused {
+        let _ = input.focus();
+    }
+}
+
 fn start_editing(draft: Draft, message: &Message) {
     draft.reply.set(None);
     draft.text.set(message.text.clone());
@@ -752,7 +792,32 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
         draft.editing.set(None);
         draft.reply.set(None);
     };
+    // Подсказки после двоеточия: `:огонь` или `:fire`.
+    let hints = RwSignal::new(Vec::<emoji::Hint>::new());
+    let hint = RwSignal::new(0_usize);
+    let accept_hint = move |text: &str| {
+        emoji::remember(text);
+        hints.set(Vec::new());
+        edit_at_cursor(draft, true, |now, _, cursor| emoji::complete(now, cursor, text));
+    };
     let on_key = move |event: KeyboardEvent| match event.key().as_str() {
+        "Escape" if !hints.with_untracked(Vec::is_empty) => {
+            event.stop_propagation();
+            hints.set(Vec::new());
+        }
+        key @ ("ArrowUp" | "ArrowDown") if !hints.with_untracked(Vec::is_empty) => {
+            event.prevent_default();
+            let count = hints.with_untracked(Vec::len);
+            let step = if key == "ArrowUp" { count - 1 } else { 1 };
+            hint.update(|now| *now = (*now + step) % count);
+        }
+        "Enter" | "Tab" if !hints.with_untracked(Vec::is_empty) && !event.is_composing() => {
+            event.prevent_default();
+            let chosen = hints.with_untracked(|h| h.get(hint.get_untracked()).map(|h| h.text));
+            if let Some(text) = chosen {
+                accept_hint(text);
+            }
+        }
         // Во время набора иероглифов Enter подтверждает слово, а не сообщение.
         "Enter" if !event.shift_key() && !event.is_composing() => {
             // На телефоне Enter — это новая строка, для отправки есть кнопка.
@@ -775,7 +840,12 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
         _ => {}
     };
     let on_input = move |event| {
-        draft.text.set(event_target_value(&event));
+        let text = event_target_value(&event);
+        let cursor = draft.input.get_untracked().and_then(|i| i.selection_start().ok()?);
+        let cursor = cursor.map_or(text.len(), |units| emoji::bytes(&text, units as usize));
+        hint.set(0);
+        hints.set(emoji::hints(&text[..cursor]));
+        draft.text.set(text);
         if !typing_sent.get_value() {
             typing_sent.set_value(true);
             set_timeout(
@@ -813,6 +883,7 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
         })
     });
     let stickers = RwSignal::new(false);
+    let emoji_tab = RwSignal::new(true);
     let recording = RwSignal::new(false);
     let can_record = Memo::new(move |_| {
         draft.text.with(|text| text.trim().is_empty()) && draft.editing.with(Option::is_none)
@@ -838,6 +909,21 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
                             }
                         }
                     </For>
+                </div>
+            </Show>
+            <Show when=move || !hints.with(Vec::is_empty)>
+                <div class="suggestions emoji-hints" role="listbox">
+                    {move || hints.get().into_iter().enumerate().map(|(index, found)| view! {
+                        <button
+                            role="option"
+                            class:selected=move || hint.get() == index
+                            on:mousedown=|event| event.prevent_default()
+                            on:click=move |_| accept_hint(found.text)
+                        >
+                            <span>{found.text}</span> {found.name}
+                            {found.code.map(|code| view! { <small>":" {code} ":"</small> })}
+                        </button>
+                    }).collect_view()}
                 </div>
             </Show>
             {move || {
@@ -885,9 +971,33 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
                     }
                 ></textarea>
                 <span class="menu-anchor">
-                    <IconButton icon=Icon::Smile label="Стикеры" active=stickers on_press=move || stickers.set(true) />
+                    <IconButton icon=Icon::Smile label="Эмодзи и стикеры" active=stickers on_press=move || {
+                        hints.set(Vec::new());
+                        stickers.set(true);
+                    } />
                     <Popover open=stickers class="sticker-panel">
-                        <StickerPanel chat reply=draft.reply open=stickers />
+                        <div class="panel-tabs" role="tablist">
+                            <button
+                                role="tab"
+                                class:selected=move || emoji_tab.get()
+                                on:click=move |_| emoji_tab.set(true)
+                            >"Эмодзи"</button>
+                            <button
+                                role="tab"
+                                class:selected=move || !emoji_tab.get()
+                                on:click=move |_| emoji_tab.set(false)
+                            >"Стикеры"</button>
+                        </div>
+                        {move || if emoji_tab.get() {
+                            view! {
+                                // Панель остаётся открытой: эмодзи часто ставят по нескольку.
+                                <EmojiPanel on_pick=move |text| edit_at_cursor(draft, false, |now, from, to| {
+                                    emoji::insert(now, from, to, text)
+                                }) />
+                            }.into_any()
+                        } else {
+                            view! { <StickerPanel chat reply=draft.reply open=stickers /> }.into_any()
+                        }}
                     </Popover>
                 </span>
                 {move || if can_record.get() {

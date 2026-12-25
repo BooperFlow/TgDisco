@@ -7,8 +7,9 @@ use tgd_shared::{GroupInfo, GroupMember, GroupPermissions, Profile, Role, Seen};
 
 use crate::api;
 use crate::menus::MuteItems;
+use crate::sound::PersonVolume;
 use crate::state::{Action, Dialog, OpenChat, Target, app};
-use crate::widgets::{Avatar, Glyph, Icon, Popover, Slider, Toggle, UserAvatar, percent};
+use crate::widgets::{Avatar, Glyph, Icon, Popover, Toggle, UserAvatar};
 
 pub fn seen(seen: Seen) -> String {
     match seen {
@@ -99,19 +100,7 @@ pub fn ProfileView(id: i64) -> impl IntoView {
                 </div>
             })}
             <Show when=talking>
-                <Slider
-                    label="Громкость в голосовом канале"
-                    value=Signal::derive(move || {
-                        app.settings.with(|s| s.user_volumes.get(&id).copied().unwrap_or(1.0))
-                    })
-                    min=0.0 max=2.0 step=0.05 format=percent
-                    on_change=move |value| {
-                        app.settings.update(|s| {
-                            s.user_volumes.insert(id, value);
-                        });
-                        app.act("set_user_volume", json!({ "userId": id, "volume": value }));
-                    }
-                />
+                <PersonVolume id label="Громкость в голосовом канале" />
             </Show>
             <div class="facts">
                 {phone.map(|phone| view! { <Fact icon=Icon::Phone value=phone label="Телефон" /> })}

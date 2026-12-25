@@ -78,19 +78,19 @@ pub fn ChatsTab() -> impl IntoView {
     view! {
         <Preview />
         <h3>"Тема"</h3>
-        <div class="chips">
+        <div class="group"><div class="chips">
             {Theme::ALL.map(|theme| view! {
                 <button
                     class:selected=move || app.settings.with(|s| s.appearance.theme == theme)
                     on:click=move |_| change(&|a| a.theme = theme)
                 >{theme.label()}</button>
             }).collect_view()}
-        </div>
+        </div></div>
         <Show when=themed>
             <p class="hint warn">"Включена тема из плагина. Она перекрывает цвета, выбранные здесь."</p>
         </Show>
         <h3>"Цвет"</h3>
-        <div class="hues accents">
+        <div class="group"><div class="hues accents">
             {Accent::ALL.map(|accent| view! {
                 <button
                     title=accent.label()
@@ -100,17 +100,18 @@ pub fn ChatsTab() -> impl IntoView {
                     on:click=move |_| change(&|a| a.accent = accent)
                 ></button>
             }).collect_view()}
-        </div>
+        </div></div>
         <h3>"Фон чата"</h3>
-        <div class="wallpapers">
+        <div class="group"><div class="wallpapers">
             {Wallpaper::ALL.map(|wallpaper| view! {
                 <button
                     class:selected=move || app.settings.with(|s| s.appearance.wallpaper == wallpaper)
                     on:click=move |_| change(&|a| a.wallpaper = wallpaper)
                 ><i class=wallpaper.name()></i>{wallpaper.label()}</button>
             }).collect_view()}
-        </div>
+        </div></div>
         <h3>"Сообщения"</h3>
+        <div class="group">
         <Slider
             label="Размер текста"
             value=Signal::derive(move || app.settings.with(|s| s.appearance.text_scale))
@@ -154,6 +155,7 @@ pub fn ChatsTab() -> impl IntoView {
             value=Signal::derive(move || app.settings.with(|s| s.appearance.animations))
             on_change=move |on| change(&|a| a.animations = on)
         />
+        </div>
     }
 }
 

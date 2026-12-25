@@ -225,8 +225,13 @@ impl Core {
         }
         // Права плагинов и громкости людей меняют только их собственные команды.
         let new = self.store.update(|settings| {
-            let (plugins, volumes) = (settings.plugins.clone(), settings.user_volumes.clone());
-            *settings = Settings { plugins, user_volumes: volumes, ..new };
+            let old = std::mem::take(settings);
+            *settings = Settings {
+                plugins: old.plugins,
+                user_volumes: old.user_volumes,
+                stream_volumes: old.stream_volumes,
+                ..new
+            };
         })?;
         if new.audio != old.audio {
             self.voice.audio.apply(&new.audio);

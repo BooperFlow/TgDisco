@@ -32,12 +32,14 @@ pub enum Icon {
     Trash,
     Smile,
     Speaker,
+    SpeakerOff,
     Download,
     Users,
     Link,
     Puzzle,
     Chat,
     Expand,
+    Focus,
     Bell,
     BellOff,
     Archive,
@@ -104,6 +106,7 @@ pub fn Glyph(icon: Icon) -> impl IntoView {
         Icon::Speaker => {
             &["M4 10v4h4l5 4V6L8 10z", "M16 9a4 4 0 0 1 0 6M18.500 6.500a8 8 0 0 1 0 11"]
         }
+        Icon::SpeakerOff => &["M4 10v4h4l5 4V6L8 10z", "M17 9.500l5 5M22 9.500l-5 5"],
         Icon::Download => &["M12 4v11M7 11l5 5 5-5M5 20h14"],
         Icon::Users => &[
             "M9 11a3.500 3.500 0 1 0 0-7 3.500 3.500 0 0 0 0 7z",
@@ -118,6 +121,7 @@ pub fn Glyph(icon: Icon) -> impl IntoView {
         }
         Icon::Chat => &["M4 5h16v11H10l-5 4v-4H4z"],
         Icon::Expand => &["M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"],
+        Icon::Focus => &["M3 5h18v14H3z", "M7 9h10v6H7z"],
         Icon::Bell => &["M6 16V11a6 6 0 0 1 12 0v5l2 2H4z", "M10 21h4"],
         Icon::BellOff => &["M6 16V11a6 6 0 0 1 12 0v5l2 2H4z", "M10 21h4", SLASH],
         Icon::Archive => &["M3 5h18v4H3z", "M5 9v11h14V9M10 13h4"],
@@ -202,6 +206,14 @@ pub fn initials(name: &str) -> String {
 pub fn Badge(count: i32) -> impl IntoView {
     let text = if count > 99 { "99+".into() } else { count.to_string() };
     (count > 0).then(|| view! { <span class="badge">{text}</span> })
+}
+
+/// Сколько непрочитано. Числа можно выключить: тогда видны только обращения лично к вам.
+#[component]
+pub fn Unread(count: i32, #[prop(optional)] mentions: i32) -> impl IntoView {
+    let app = app();
+    let counters = Memo::new(move |_| app.settings.with(|s| s.notifications.counters));
+    move || view! { <Badge count=if counters.get() { count } else { mentions } /> }
 }
 
 #[component]
@@ -314,6 +326,7 @@ pub fn Slider(
                 min=min
                 max=max
                 step=step
+                style=move || fill(value.get(), min, max)
                 prop:value=move || value.get().to_string()
                 on:input=move |event| {
                     if let Ok(value) = event_target_value(&event).parse() {
@@ -323,6 +336,11 @@ pub fn Slider(
             />
         </label>
     }
+}
+
+/// Насколько закрашена полоса ползунка.
+pub fn fill(value: f32, min: f32, max: f32) -> String {
+    format!("--fill:{:.1}%", ((value - min) / (max - min)).clamp(0.0, 1.0) * 100.0)
 }
 
 pub fn percent(value: f32) -> String {

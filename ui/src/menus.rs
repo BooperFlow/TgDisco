@@ -5,6 +5,7 @@ use serde_json::json;
 use tgd_shared::User;
 
 use crate::rail;
+use crate::sound::PersonVolume;
 use crate::state::{Action, App, Dialog, Menu, OpenChat, Target, app};
 use crate::widgets::{Glyph, Icon};
 
@@ -172,7 +173,18 @@ fn PersonItems(user: User, group: Option<i64>) -> impl IntoView {
     let owned = group.filter(|group| {
         app.overview.with_untracked(|o| o.servers.iter().any(|s| s.id == *group && s.can_manage))
     });
+    // Громкость нужна чаще всего остального, поэтому она первая.
+    let heard = app.voice.with_untracked(|v| {
+        let person = v.participants.iter().find(|p| p.user.id == id && !p.me);
+        person.map(|p| p.screen.is_some())
+    });
     view! {
+        {heard.map(|live| view! {
+            <div class="menu-volume">
+                <PersonVolume id label=user.name.clone() />
+                {live.then(|| view! { <PersonVolume id label="Звук стрима" stream=true /> })}
+            </div>
+        })}
         <MenuItem icon=Icon::User label="Профиль" on_press=move || app.dialog.set(Some(Dialog::Profile(id))) />
         {(!me).then(|| view! {
             <MenuItem icon=Icon::Chat label="Написать" on_press=move || app.write_to(OpenChat {

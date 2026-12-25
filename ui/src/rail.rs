@@ -6,7 +6,7 @@ use wasm_bindgen::JsCast;
 use web_sys::DragEvent;
 
 use crate::state::{Dialog, Place, Target, app};
-use crate::widgets::{Avatar, Badge, Glyph, Icon};
+use crate::widgets::{Avatar, Badge, Glyph, Icon, Unread};
 
 #[derive(Clone, PartialEq)]
 pub enum Item {
@@ -129,12 +129,13 @@ pub fn Rail() -> impl IntoView {
         <nav class="rail" aria-label="Серверы">
             <button
                 class="rail-item home"
+                class:unread=move || { unread.get() > 0 }
                 class:selected=move || app.place.get() == Place::Home
                 title="Личные сообщения"
                 on:click=move |_| app.go(Place::Home)
             >
                 <Glyph icon=Icon::Chat />
-                {move || view! { <Badge count=unread.get() /> }}
+                {move || view! { <Unread count=unread.get() /> }}
             </button>
             <hr />
             <For each=move || items.get() key=item_key let:item>

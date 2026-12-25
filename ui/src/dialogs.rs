@@ -11,7 +11,7 @@ use crate::report::Report;
 use crate::settings::Settings;
 use crate::state::{Action, App, Dialog, Place, Tab, app};
 use crate::system::ProxyForm;
-use crate::widgets::{Icon, IconButton};
+use crate::widgets::{Icon, IconButton, Toggle};
 
 #[component]
 pub fn Dialogs() -> impl IntoView {
@@ -176,8 +176,8 @@ fn Stream() -> impl IntoView {
     let app = app();
     app.load_devices();
     let sources = RwSignal::new(None::<Vec<VideoSource>>);
-    let (chosen, sound, busy) =
-        (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(false));
+    let (chosen, busy) = (RwSignal::new(String::new()), RwSignal::new(false));
+    let picked = RwSignal::new(None::<String>);
     spawn_local(async move {
         match api::call::<VideoSources>("video_sources", json!({})).await {
             Ok(found) => {
@@ -193,14 +193,22 @@ fn Stream() -> impl IntoView {
         }
     });
     let loopbacks = move || app.devices.get().loopbacks;
+    // Пока не выбрали сами, звук берём оттуда, где он сейчас играет.
+    let from = Memo::new(move |_| {
+        let list = loopbacks();
+        let known = picked.get().filter(|id| list.iter().any(|d| d.id == *id));
+        let usual = || list.iter().find(|d| d.is_default).or(list.first()).map(|d| d.id.clone());
+        known.or_else(usual)
+    });
+    let sound = Signal::derive(move || app.settings.with(|s| s.stream_sound));
+    let echo = app.platform.with_untracked(|p| p.os == "linux");
     view! {
         <form on:submit=move |event| {
             event.prevent_default();
-            let sound = sound.get_untracked();
             let args = json!({
                 "device": chosen.get_untracked(),
                 "quality": app.settings.with_untracked(|s| s.stream),
-                "systemAudio": (!sound.is_empty()).then_some(sound),
+                "systemAudio": from.get_untracked().filter(|_| sound.get_untracked()),
             });
             finish(app, busy, "start_screen", args, |_: Value| {});
         }>
@@ -228,15 +236,30 @@ fn Stream() -> impl IntoView {
             <h3>"Качество"</h3>
             <QualityChoice />
             <Show when=move || !loopbacks().is_empty()>
-                <label>
-                    "Звук стрима"
-                    <select on:change=move |event| sound.set(event_target_value(&event))>
-                        <option value="">"Без звука"</option>
-                        {move || loopbacks().into_iter().map(|d| view! {
-                            <option value=d.id>{d.name}</option>
-                        }).collect_view()}
-                    </select>
-                </label>
+                <h3>"Звук"</h3>
+                <div class="group">
+                    <Toggle
+                        label="Стрим со звуком"
+                        hint=if echo {
+                            "Зрители услышат весь звук компьютера, а вместе с ним и самих себя: отделить разговор Linux не даёт."
+                        } else {
+                            "Зрители услышат игру, музыку и видео. Сам разговор в стрим не попадёт."
+                        }
+                        value=sound
+                        on_change=move |on| app.change(|s| s.stream_sound = on)
+                    />
+                    <Show when=move || { sound.get() && loopbacks().len() > 1 }>
+                        <label class="row">
+                            <span class="row-text">"Откуда звук"</span>
+                            <select on:change=move |event| picked.set(Some(event_target_value(&event)))>
+                                {move || loopbacks().into_iter().map(|d| {
+                                    let selected = from.get().as_ref() == Some(&d.id);
+                                    view! { <option value=d.id selected=selected>{d.name}</option> }
+                                }).collect_view()}
+                            </select>
+                        </label>
+                    </Show>
+                </div>
             </Show>
             <button disabled=move || busy.get() || chosen.with(String::is_empty)>
                 {move || if busy.get() { "Запускаем…" } else { "В эфир" }}

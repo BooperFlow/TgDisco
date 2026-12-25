@@ -51,8 +51,10 @@ pub fn PrivacyTab() -> impl IntoView {
         <h3>"Заблокированные"</h3>
         {move || match blocked.get() {
             None => view! { <div class="spinner"></div> }.into_any(),
-            Some(list) if list.is_empty() => view! { <p class="hint">"Никого."</p> }.into_any(),
-            Some(list) => list.into_iter().map(|user| {
+            Some(list) if list.is_empty() => {
+                view! { <div class="group"><small>"Никого."</small></div> }.into_any()
+            }
+            Some(list) => view! { <div class="group">{list.into_iter().map(|user| {
                 let id = user.id;
                 view! {
                     <div class="row member">
@@ -69,7 +71,7 @@ pub fn PrivacyTab() -> impl IntoView {
                         }>"Разблокировать"</button>
                     </div>
                 }
-            }).collect_view().into_any(),
+            }).collect_view()}</div> }.into_any(),
         }}
     }
 }
@@ -91,7 +93,7 @@ fn Protection(security: Security) -> impl IntoView {
             <div class="row">
                 <span class="row-text">"Облачный пароль" <small>{password}</small></span>
                 <button class="link" on:click=move |_| api::open_url("tg://settings")>
-                    "Изменить в Telegram"
+                    "Изменить"
                 </button>
             </div>
             <Choice
@@ -327,10 +329,10 @@ pub fn DevicesTab() -> impl IntoView {
         <p class="hint">"Где открыт ваш аккаунт Telegram. Незнакомое устройство лучше завершить и сменить пароль."</p>
         {move || match devices.get() {
             None => view! { <div class="spinner"></div> }.into_any(),
-            Some(list) => list.into_iter().map(|device| {
+            Some(list) => view! { <div class="group">{list.into_iter().map(|device| {
                 let ending = device.clone();
                 view! {
-                    <div class="row device">
+                    <div class="row">
                         <span class="row-text">
                             <strong>{device.app}</strong>
                             <small>{device.device}</small>
@@ -347,20 +349,24 @@ pub fn DevicesTab() -> impl IntoView {
                         })}
                     </div>
                 }
-            }).collect_view().into_any(),
+            }).collect_view()}</div> }.into_any(),
         }}
         {move || ttl.get().map(|now| view! {
-            <Choice
-                label="Завершать сеанс, если устройство не использовали"
-                options=terms(&[7, 30, 90, 180, 365], now, days)
-                value=Signal::stored(now)
-                on_change=move |days| secure(app, SecurityChange::SessionTtl(days))
-            />
+            <div class="group">
+                <Choice
+                    label="Завершать сеанс, если устройство не использовали"
+                    options=terms(&[7, 30, 90, 180, 365], now, days)
+                    value=Signal::stored(now)
+                    on_change=move |days| secure(app, SecurityChange::SessionTtl(days))
+                />
+            </div>
         })}
         <Show when=others>
-            <button class="danger-button" on:click=move |_| {
-                app.dialog.set(Some(Dialog::Confirm(Action::EndSession(None))));
-            }>"Завершить все другие сеансы"</button>
+            <div class="group">
+                <button class="link danger" on:click=move |_| {
+                    app.dialog.set(Some(Dialog::Confirm(Action::EndSession(None))));
+                }>"Завершить все другие сеансы"</button>
+            </div>
         </Show>
     }
 }
