@@ -36,9 +36,10 @@ const HIDDEN: usize = CHANNELS * BANDS / 4;
 const ALPHA: f32 = 0.99;
 
 /// Работа над кадром в 10 мс, которую можно себе позволить: дальше страдают игра и батарея.
-/// Ноутбуку хватает 1,3 мс, большому ядру телефона — 0,8, маленькому — 2,7. В проверках соседние
-/// тесты занимают весь процессор.
-const ECONOMY: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 3 });
+/// Ноутбуку хватает 1,3 мс, большому ядру телефона — 0,8, маленькому — 2,7. Замер часто попадает
+/// как раз на маленькое, поэтому порог с запасом. В проверках соседние тесты занимают весь
+/// процессор.
+const ECONOMY: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 5 });
 
 type Plan = Arc<TypedSimplePlan<TypedModel>>;
 type State = TypedSimpleState<TypedModel, Plan>;

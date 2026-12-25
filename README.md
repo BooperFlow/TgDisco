@@ -162,5 +162,5 @@ cargo test --workspace
 ## Лицензия
 
 [GPL-3.0](LICENSE). Веса шумодава — [DeepFilterNet3](crates/audio/model/README.md), автор Hendrik
-Schröter, лицензия MIT. Названия эмодзи — [emojibase](ui/data/README.md), автор Miles Johnson,
+Schröter, и [Silero VAD](crates/audio/model/README.md), автор Silero Team, лицензии MIT. Названия эмодзи — [emojibase](ui/data/README.md), автор Miles Johnson,
 лицензия MIT.

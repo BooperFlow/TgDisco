@@ -1,6 +1,6 @@
 //! Цепочка обработки микрофона.
 //!
-//! Порядок: усиление → WebRTC APM (эхо, лёгкий шумодав) → срез низа → нейросеть →
+//! Порядок: усиление → WebRTC APM (эхо, лёгкий шумодав) → срез низа → нейросеть → только речь →
 //! автогромкость → эквалайзер → гейт → компрессор → лимитер. Автогромкость и гейт стоят после
 //! шумодава: иначе первая поднимала бы и шум, а порог второго сравнивался бы с ним же.
 
@@ -15,6 +15,7 @@ use sonora::{AudioProcessing, Config, StreamConfig};
 use tgd_shared::{MicLevel, NoiseSuppression, VoiceProcessing};
 
 use crate::deep_filter::DeepFilter;
+use crate::speech::SpeechGate;
 use crate::{FRAME, SAMPLE_RATE, db_to_gain, peak};
 
 pub struct VoiceChain {
@@ -22,6 +23,7 @@ pub struct VoiceChain {
     apm: AudioProcessing,
     auto_gain: AudioProcessing,
     voice: VoiceFilter,
+    speech: SpeechGate,
     high_pass: Biquad,
     eq: [Biquad; 3],
     gate: Gate,
@@ -36,6 +38,7 @@ impl VoiceChain {
             apm: AudioProcessing::builder().capture_config(mono).render_config(mono).build(),
             auto_gain: AudioProcessing::builder().capture_config(mono).build(),
             voice: VoiceFilter::new(),
+            speech: SpeechGate::new(),
             high_pass: Biquad::identity(),
             eq: [Biquad::identity(); 3],
             gate: Gate::new(),
@@ -114,6 +117,7 @@ impl VoiceChain {
     pub fn idle(&mut self, frame: &mut [f32; FRAME]) -> MicLevel {
         let input = self.prepare(frame);
         self.voice.pause();
+        self.speech.pause();
         MicLevel { input, output: 0.0, open: false }
     }
 
@@ -121,7 +125,13 @@ impl VoiceChain {
     pub fn process(&mut self, frame: &mut [f32; FRAME]) -> MicLevel {
         let input = self.prepare(frame);
         self.high_pass.process(frame);
+        let only_speech =
+            matches!(self.settings.noise, NoiseSuppression::Neural | NoiseSuppression::Maximum);
+        if only_speech {
+            self.speech.listen(frame);
+        }
         self.voice.process(self.settings.noise, frame);
+        let speaking = !only_speech || self.speech.process(frame);
         if self.settings.auto_gain {
             let source = *frame;
             let _ = self.auto_gain.process_capture_f32(&[&source], &mut [frame]);
@@ -139,7 +149,7 @@ impl VoiceChain {
             self.compressor.process(frame);
         }
         self.limiter.process(frame);
-        MicLevel { input, output: peak(frame), open }
+        MicLevel { input, output: peak(frame), open: open && speaking }
     }
 }
 

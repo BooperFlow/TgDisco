@@ -13,6 +13,7 @@ mod mixer;
 #[cfg(windows)]
 mod process_loopback;
 mod resample;
+mod speech;
 mod voice_note;
 
 #[cfg(target_os = "android")]
