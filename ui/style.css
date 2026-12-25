@@ -318,8 +318,8 @@ form.inline input { flex: 1; }
 .popover.menu .menu-volume { display: grid; gap: 6px; padding: 8px 10px 6px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
 .popover.menu .volume button { padding: 0; justify-content: center; }
 .popover.menu .volume button:hover { background: none; }
-.segments { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: var(--rail); border-radius: 9px; padding: 3px; }
-.segments button { text-align: center; padding: 6px 2px; font-size: .84rem; min-width: 0; color: var(--dim); border-radius: 7px; }
+.segments { display: grid; grid-auto-flow: column; grid-auto-columns: auto; background: var(--rail); border-radius: 9px; padding: 3px; }
+.segments button { text-align: center; padding: 6px 4px; font-size: .84rem; min-width: 0; color: var(--dim); border-radius: 7px; }
 .segments button.selected { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips button { background: var(--rail); border: 1px solid var(--line); border-radius: 16px; padding: 5px 12px; font-size: .9rem; }
@@ -530,12 +530,14 @@ time { font-size: inherit; }
 .tile footer .glyph { width: 15px; height: 15px; color: var(--danger); }
 .tile-tools { position: absolute; right: 8px; top: 8px; display: flex; background: #0d1315cc; color: #e6eeec; border-radius: 8px; opacity: 0; }
 .tile:hover .tile-tools, .tile:focus-within .tile-tools { opacity: 1; }
+/* Пальцем не навести: невидимые кнопки нажимались бы вслепую. */
+@media (hover: none) { .tile-tools { opacity: 1; } }
 .tile .popover { right: 8px; top: 48px; }
 .tile { user-select: none; }
 .watch { position: relative; background: var(--accent); color: var(--accent-ink); font-weight: 600; padding: 10px 18px; }
-.stage.focus .tiles { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); grid-auto-rows: 120px; align-content: end; }
+.stage.focus .tiles { grid-template: minmax(50vh, 1fr) / repeat(auto-fit, minmax(170px, 1fr)); grid-auto-rows: 120px; }
 .stage.focus .tile { --size: 52px; }
-.stage.focus .tile.focused { order: -1; grid-column: 1 / -1; grid-row: span 4; min-height: 50vh; }
+.stage.focus .tile.focused { order: -1; grid-area: 1 / 1 / 2 / -1; }
 .tile.full { position: fixed; inset: 0; z-index: 25; min-height: 0; border-radius: 0; background: #000; box-shadow: none; }
 .tile.full .tile-tools { opacity: 1; top: calc(12px + env(safe-area-inset-top)); right: 12px; }
 .tile.full :is(footer, .tile-tools) { transition: opacity .25s; }
@@ -591,7 +593,6 @@ form .hues button.selected { box-shadow: 0 0 0 2px var(--side), 0 0 0 4px var(--
 .shell-look { flex: none; }
 .messages.settings-preview { border-radius: var(--radius); background-color: var(--main); padding: 2px 0 14px; flex: none; overflow: hidden; pointer-events: none; }
 .settings-preview .message.head { margin-top: 10px; }
-.hues.accents { padding: 4px; }
 .hues.accents button { width: 34px; height: 34px; padding: 0; border-radius: 50%; background: hsl(var(--hue) 62% 50%); }
 .hues.accents button.selected { box-shadow: 0 0 0 2px var(--side), 0 0 0 4px var(--text); }
 .wallpapers { display: grid; grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); gap: 8px; }
@@ -684,13 +685,14 @@ html:has(.overlay-window), .overlay-window { background: transparent; }
   .settings-page { scrollbar-gutter: auto; scrollbar-width: none; padding: 0 0 20px; }
   .dialog.wide { width: 100%; height: 100%; border: 0; border-radius: 0; padding: 8px 12px 0; }
   .dialog-back:has(> .dialog.wide) { padding: 0; }
+  .dialog.wide > header { padding-left: 8px; }
   .dialog.wide:has(.settings.page) > header { display: none; }
   .message { padding: 3px 10px 3px 52px; --size: 34px; }
   .message.head { padding-left: 10px; gap: 8px; }
   .popover.sticker-panel { position: fixed; left: 8px; right: 8px; width: auto; bottom: calc(76px + env(safe-area-inset-bottom)); }
   .speed { min-width: 34px; }
   .dialog-back { padding: 8px; }
-  .user-bar .popover.quick { left: 12px; }
+  .user-bar .popover.quick { left: 12px; right: 12px; width: auto; }
   .icon-button { width: 40px; height: 40px; }
   .split .icon-button { width: 36px; }
   .split-arrow { width: 24px; height: 40px; }

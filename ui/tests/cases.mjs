@@ -338,6 +338,11 @@ export default {
     await enter(page);
     await page.click(".channel.voice", "Общий");
     await page.until(`document.querySelectorAll(".tile").length === 5`, "плитки");
+    await page.click(".tile [title='Увеличить']");
+    const gap = await page.run(`(() => { const top = (e) => document.querySelector(e).getBoundingClientRect().top; return [top(".tile.focused") - top(".tiles"), document.querySelector(".tiles").scrollHeight - document.querySelector(".tiles").clientHeight]; })()`);
+    assert.deepEqual(gap, [0, 0], "увеличенная плитка занимает всё место сверху");
+    await page.shot("stage-focus");
+    await page.click(".tile.focused [title='Увеличить']");
     await page.click(".tile.stream [title='На весь экран']");
     await page.until(`document.querySelector(".tile.full canvas")`, "стрим сам начинает показ");
     await page.until(`window.mock.calls.some(([n, a]) => n === "set_fullscreen" && a.on && a.wide)`);
