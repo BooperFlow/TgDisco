@@ -3,10 +3,11 @@
 use anyhow::{Context, Result, bail};
 use grammers_tl_types as tl;
 use tgd_shared::{
-    Audience, Birthday, Device, Devices, OwnProfile, PrivacyRule, PrivacyTopic, Profile, Seen, User,
+    Audience, Birthday, Device, Devices, OwnProfile, PrivacyRule, PrivacyTopic, Profile, User,
 };
 
 use crate::Telegram;
+use crate::directory::seen;
 
 impl Telegram {
     pub(crate) async fn input_user(&self, id: i64) -> Result<tl::enums::InputUser> {
@@ -42,7 +43,7 @@ impl Telegram {
             user: self.directory.get(id),
             about: full.about.unwrap_or_default(),
             phone: user.phone.filter(|phone| !phone.is_empty()).map(|phone| format!("+{phone}")),
-            seen: seen(user.status.as_ref()),
+            seen: user.status.as_ref().map(seen).unwrap_or_default(),
             common_groups: full.common_chats_count,
             contact: user.contact,
             blocked: full.blocked,
@@ -319,18 +320,6 @@ fn exceptions(rule: &tl::enums::PrivacyRule) -> usize {
         P::PrivacyValueAllowChatParticipants(list) => list.chats.len(),
         P::PrivacyValueDisallowChatParticipants(list) => list.chats.len(),
         _ => 0,
-    }
-}
-
-fn seen(status: Option<&tl::enums::UserStatus>) -> Seen {
-    use tl::enums::UserStatus as S;
-    match status {
-        Some(S::Online(_)) => Seen::Online,
-        Some(S::Offline(status)) => Seen::At(status.was_online.into()),
-        Some(S::Recently(_)) => Seen::Recently,
-        Some(S::LastWeek(_)) => Seen::Week,
-        Some(S::LastMonth(_)) => Seen::Month,
-        Some(S::Empty) | None => Seen::Hidden,
     }
 }
 

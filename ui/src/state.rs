@@ -11,6 +11,7 @@ use tgd_shared::*;
 use wasm_bindgen::prelude::Closure;
 
 use crate::api;
+use crate::outgoing::Outgoing;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -29,6 +30,11 @@ pub struct OpenChat {
 }
 
 impl OpenChat {
+    /// Личный чат с человеком.
+    pub fn person(id: i64, name: String) -> Self {
+        Self { chat_id: id, topic_id: None, title: name, direct: true, closed: false }
+    }
+
     pub fn holds(&self, message: &Message) -> bool {
         // Сообщения темы «General» приходят без номера темы, а сама она — первая.
         message.chat_id == self.chat_id
@@ -97,6 +103,17 @@ pub enum Target {
     Folder(u32),
     Direct(i64),
     Person { user: User, group: Option<i64> },
+    Channel(Channel),
+}
+
+/// Канал сервера, с которым что-то делают.
+#[derive(Clone, PartialEq)]
+pub struct Channel {
+    pub server_id: i64,
+    pub topic_id: Option<i32>,
+    pub voice: bool,
+    pub name: String,
+    pub muted: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -112,6 +129,9 @@ pub enum Dialog {
     AddChannel {
         server_id: i64,
     },
+    RenameChannel(Channel),
+    /// Файл перед отправкой; сам он лежит в `App::outgoing`.
+    SendFile,
     Stream,
     /// Камер несколько — надо выбрать.
     Cameras(Vec<VideoSource>),
@@ -201,6 +221,13 @@ pub struct App {
     /// Чаты, где что-то случилось, пока шёл свежий список: он мог этого не застать.
     touched: StoredValue<HashSet<i64>>,
     counter: RwSignal<u64>,
+    /// Кто сейчас звонит нам.
+    pub ringing: RwSignal<Option<IncomingCall>>,
+    /// Когда люди были в сети, самое свежее.
+    pub seen: RwSignal<HashMap<i64, Seen>>,
+    /// Тикает раз в полминуты: «5 минут назад» должно стареть само.
+    pub clock: RwSignal<u32>,
+    pub outgoing: StoredValue<Option<Outgoing>, LocalStorage>,
     /// Эмодзи из наборов Telegram, о которых уже известно, чем их рисовать.
     pub emoji: RwSignal<HashMap<String, CustomEmoji>>,
     /// Те, о которых спросили, и те, о которых спросим через мгновение, все разом.
@@ -340,6 +367,10 @@ impl App {
             stale: RwSignal::new(false),
             touched: StoredValue::default(),
             counter: RwSignal::new(0),
+            ringing: RwSignal::new(None),
+            seen: RwSignal::default(),
+            clock: RwSignal::new(0),
+            outgoing: StoredValue::new_local(None),
             emoji: RwSignal::default(),
             emoji_asked: StoredValue::default(),
         }
@@ -359,7 +390,7 @@ impl App {
             }
         });
         self.fetch("settings", json!({}), move |v| self.settings.set(v));
-        self.fetch("voice_state", json!({}), move |v| self.voice.set(v));
+        self.fetch("voice_state", json!({}), move |v| self.hear(v));
         self.fetch("auth_state", json!({}), move |v| self.signed(v));
         self.fetch("linked", json!({}), move |v| self.link.set(v));
     }
@@ -369,7 +400,12 @@ impl App {
         self.load_devices();
         self.load_plugins();
         self.fetch("update_state", json!({}), move |state| self.update.set(state));
+        self.fetch("incoming_call", json!({}), move |call| self.ringing.set(call));
         set_interval(move || self.poll_presence(), Duration::from_secs(10));
+        set_interval(
+            move || self.clock.update(|n| *n = n.wrapping_add(1)),
+            Duration::from_secs(30),
+        );
         // Бэкенду надо знать, что сейчас перед глазами: об этом чате он не уведомляет.
         Effect::new(move |_| {
             let hidden = api::narrow() && !self.detail_open.get();
@@ -459,9 +495,14 @@ impl App {
         self.fetch(command, args, |_: Value| {});
     }
 
-    pub fn toast(self, error: bool, text: impl Into<String>) {
+    pub fn next_id(self) -> u64 {
         let id = self.counter.get_untracked() + 1;
         self.counter.set(id);
+        id
+    }
+
+    pub fn toast(self, error: bool, text: impl Into<String>) {
+        let id = self.next_id();
         let text = text.into();
         self.toasts.update(|toasts| {
             toasts.retain(|toast| toast.text != text);
@@ -713,6 +754,7 @@ impl App {
                     .cloned(),
                 None => new.text.first().cloned(),
             };
+            self.retitle(&new.text);
             self.channels.update(|channels| {
                 let mut new = new;
                 // Список тех, кто в каналах, придёт позже — до тех пор держим прежний.
@@ -739,6 +781,22 @@ impl App {
                 self.detail_open.set(false);
             }
         });
+    }
+
+    /// Открытый канал могли переименовать.
+    fn retitle(self, channels: &[TextChannel]) {
+        let Some(chat) = self.current_chat() else { return };
+        // Когда в группе включают темы, её единственный канал становится темой General.
+        let same = |c: &&TextChannel| {
+            c.server_id == chat.chat_id
+                && (c.topic_id == chat.topic_id || chat.topic_id.is_none() && c.topic_id == Some(1))
+        };
+        if let Some(channel) = channels.iter().find(same)
+            && (channel.name != chat.title || channel.topic_id != chat.topic_id)
+        {
+            let (title, topic_id) = (channel.name.clone(), channel.topic_id);
+            self.screen.set(Screen::Chat(OpenChat { title, topic_id, ..chat }));
+        }
     }
 
     /// Перечитывает каналы после создания нового. Telegram не всегда сразу отдаёт свежую тему
@@ -798,13 +856,7 @@ impl App {
             let name = self.overview.with_untracked(|o| {
                 o.directs.iter().find(|d| d.id == chat_id).map(|d| d.user.name.clone())
             });
-            self.write_to(OpenChat {
-                chat_id,
-                topic_id: None,
-                title: name.unwrap_or_else(|| "Личный чат".into()),
-                direct: true,
-                closed: false,
-            });
+            self.write_to(OpenChat::person(chat_id, name.unwrap_or_else(|| "Личный чат".into())));
             return;
         }
         self.wanted.set(Some(topic_id));
@@ -1009,6 +1061,7 @@ impl App {
             room_id: i64,
             active: bool,
             users: Vec<User>,
+            title: Option<String>,
         }
         spawn_local(async move {
             let answer =
@@ -1023,10 +1076,59 @@ impl App {
                         if channel.room_id == Some(room.room_id) {
                             channel.active = room.active;
                             channel.participants.clone_from(&room.users);
+                            // У главного канала темы нет: его имя знает только сам видеочат.
+                            if let Some(title) =
+                                room.title.as_ref().filter(|_| channel.topic_id.is_none())
+                            {
+                                channel.name.clone_from(title);
+                            }
                         }
                     }
                 }
             });
+        });
+    }
+
+    pub fn show_stage(self) {
+        self.screen.set(Screen::Stage);
+        self.detail_open.set(true);
+    }
+
+    /// Разговор начался, изменился или закончился.
+    fn hear(self, state: VoiceState) {
+        let old = self.voice.get_untracked();
+        let person = |v: &VoiceState| v.direct.as_ref().map(|direct| direct.user.id);
+        let began = person(&state).is_some_and(|id| Some(id) != person(&old));
+        let idle = state.status == VoiceStatus::Idle;
+        self.voice.set(state);
+        if api::in_overlay() {
+            return;
+        }
+        if began {
+            // Ответить могли и из уведомления, а звонок в любом случае должен быть перед глазами.
+            self.dialog.set(None);
+            self.go(Place::Home);
+            self.show_stage();
+        }
+        if idle && self.screen.get_untracked() == Screen::Stage {
+            self.screen.set(Screen::Empty);
+            self.detail_open.set(false);
+            if let Some(direct) = old.direct
+                && self.place.get_untracked() == Place::Home
+            {
+                self.open(OpenChat::person(direct.user.id, direct.user.name));
+            }
+        }
+        if idle && old.status != VoiceStatus::Idle {
+            // Иначе после выхода своё имя висело бы в канале до следующего опроса.
+            self.poll_presence();
+        }
+    }
+
+    /// Спрашивает, когда человек был в сети; ответ придёт событием.
+    pub fn ask_seen(self, user: i64) {
+        spawn_local(async move {
+            let _ = api::call::<Value>("refresh_seen", json!({ "userId": user })).await;
         });
     }
 
@@ -1207,32 +1309,23 @@ impl App {
                     Duration::from_secs(6),
                 );
             }
-            AppEvent::UserStatus { user_id, online } => {
+            AppEvent::UserStatus { user_id, seen } => {
+                self.seen.update(|known| {
+                    known.insert(user_id, seen);
+                });
                 self.members.update(|members| {
-                    members.iter_mut().filter(|u| u.id == user_id).for_each(|u| u.online = online);
+                    members.iter_mut().filter(|u| u.id == user_id).for_each(|u| u.seen = seen);
                 });
                 self.overview.update(|overview| {
                     overview
                         .directs
                         .iter_mut()
                         .filter(|d| d.id == user_id)
-                        .for_each(|d| d.user.online = online);
+                        .for_each(|d| d.user.seen = seen);
                 });
             }
-            AppEvent::Voice(state) => {
-                if state.status == VoiceStatus::Idle && self.screen.get_untracked() == Screen::Stage
-                {
-                    self.screen.set(Screen::Empty);
-                    self.detail_open.set(false);
-                }
-                let left = state.status == VoiceStatus::Idle
-                    && self.voice.with_untracked(|v| v.status != VoiceStatus::Idle);
-                self.voice.set(state);
-                if left {
-                    // Иначе после выхода своё имя висело бы в канале до следующего опроса.
-                    self.poll_presence();
-                }
-            }
+            AppEvent::Voice(state) => self.hear(state),
+            AppEvent::IncomingCall(call) => self.ringing.set(call),
             AppEvent::Speaking(ids) => self.speaking.set(ids),
             AppEvent::MicLevel(level) => self.level.set(level),
             AppEvent::SettingsChanged(settings) => {
@@ -1356,7 +1449,7 @@ mod tests {
     fn message(chat_id: i64, topic_id: Option<i32>) -> Message {
         serde_json::from_value(json!({
             "id": 1, "chat_id": chat_id, "topic_id": topic_id, "text": "", "entities": [],
-            "author": { "id": 5, "name": "A", "username": null, "online": false, "bot": false,
+            "author": { "id": 5, "name": "A", "username": null, "bot": false,
                         "avatar": null },
             "date": 0, "edited": false, "outgoing": false, "reply_to": null,
             "attachment": null, "reactions": [], "service": false,
@@ -1368,7 +1461,7 @@ mod tests {
         let direct = |(id, pinned): &(i64, bool)| {
             json!({
                 "id": id, "unread": 0, "last_message": "было", "last_id": 10, "pinned": pinned,
-                "user": { "id": id, "name": "A", "username": null, "online": false, "bot": false,
+                "user": { "id": id, "name": "A", "username": null, "bot": false,
                           "avatar": null },
             })
         };

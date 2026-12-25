@@ -242,7 +242,7 @@ export default {
     await close();
     await page.click(".voice-person", "Марат");
     await page.until(`document.querySelector(".profile-head")?.innerText.includes("Марат")`);
-    assert.match(await page.text(".profile-head"), /был\(а\) в сети/);
+    assert.match(await page.text(".profile-head"), /был\(а\) (вчера|\d+ )/);
     await page.click(".fact.danger", "Заблокировать");
     await page.until(`document.querySelector(".dialog h1").innerText === "Заблокировать?"`);
     assert.deepEqual(await page.called("set_blocked"), []);
@@ -790,5 +790,149 @@ export default {
     await page.shot("overlay");
     assert.equal(await page.run(`document.querySelectorAll(".overlay-person").length`), 4);
     assert.equal(await page.run(`getComputedStyle(document.body).backgroundColor`), "rgba(0, 0, 0, 0)");
+  },
+
+  "звонок: вызов, разговор, стрим вместо камеры, конец": async (page, assert) => {
+    await page.open();
+    await page.click(".direct", "Костя");
+    await page.click(".main-title [aria-label='Позвонить']");
+    await page.until(`document.querySelector(".stage")?.innerText.includes("Вызываем")`, "экран вызова");
+    assert.deepEqual(await page.called("start_call"), [{ userId: 2, camera: null }]);
+    await page.run(`void mock.talk(2, "calling", { ringing: true })`);
+    await page.until(`document.querySelector(".stage").innerText.includes("Ждём ответа")`);
+    await page.shot("call-out");
+    await page.run(`void mock.talk(2, "connected", { emojis: "🐢🎺🍋🚀" })`);
+    await page.until(`document.querySelector(".call-key")?.innerText === "🐢🎺🍋🚀"`, "эмодзи ключа");
+    assert.match(await page.text(".voice-bar"), /Идёт разговор/);
+    assert.equal(await page.run(`document.querySelectorAll(".tile").length`), 2);
+    // Собеседник показывает экран: его можно смотреть так же, как в канале.
+    await page.run(`void mock.setVoice({ participants: [mock.person(mock.people[0]), mock.person(mock.people[1], { screen: { endpoint: "direct-screen", paused: false } })] })`);
+    await page.click(".watch");
+    await page.until(`window.mock.calls.some(([n, a]) => n === "watch" && a.endpoint === "direct-screen" && a.active)`);
+    await page.until(`!!document.querySelector(".tile.stream canvas")`, "видео стрима");
+    await page.shot("call-stream");
+    // Чат во время разговора открывается, и из него есть дорога назад.
+    await page.click(".direct", "Костя");
+    await page.click(".return-call");
+    await page.until(`!!document.querySelector(".controls")`);
+    await page.click(".controls [aria-label='Завершить звонок']");
+    await page.until(`document.querySelector(".chat-name")?.innerText.includes("Костя")`, "после звонка виден чат");
+    assert.equal(await page.run(`!!document.querySelector(".voice-bar")`), false);
+  },
+
+  "звонок: входящий виден поверх всего, можно ответить с видео или отклонить": async (page, assert) => {
+    await enter(page);
+    await page.run(`void mock.ring({ user: mock.people[2], video: true })`);
+    await page.until(`document.querySelector(".ringing")?.innerText.includes("Лена Ветрова")`);
+    assert.match(await page.text(".ringing"), /с видео/);
+    await page.shot("call-in");
+    await page.click(".ringing [aria-label='Отклонить']");
+    await page.until(`!document.querySelector(".ringing")`);
+    assert.equal((await page.called("decline_call")).length, 1);
+    await page.run(`void mock.ring({ user: mock.people[2], video: false })`);
+    await page.click(".ringing [aria-label='Ответить с видео']");
+    await page.until(`!!document.querySelector(".stage")`, "разговор открылся сам");
+    assert.deepEqual(await page.called("answer_call"), [{ camera: "c" }]);
+    assert.equal(await page.run(`!!document.querySelector(".ringing")`), false);
+  },
+
+  "звонок: на телефоне всё умещается, ботам не позвонить": async (page, assert) => {
+    await page.open("?phone", [390, 780]);
+    await page.click(".direct", "Марат");
+    await page.until(`document.querySelector(".chat-name")?.innerText.includes("Марат")`);
+    await page.shot("call-chat-phone");
+    await page.run(`void mock.talk(4, "connected", { emojis: "🐢🎺🍋🚀" })`);
+    await page.until(`!!document.querySelector(".controls")`);
+    const wide = await page.run(`[...document.querySelectorAll(".controls, .main-title")].every((e) => e.scrollWidth <= innerWidth)`);
+    assert.equal(wide, true);
+    await page.run(`void mock.ring({ user: mock.people[2], video: true })`);
+    await page.until(`!!document.querySelector(".ringing")`);
+    await page.shot("call-phone");
+    await enter(page);
+    await page.run(`void [...document.querySelectorAll(".members .member")].find((e) => e.innerText.includes("Музбот")).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 900, clientY: 200 }))`);
+    await page.until(`!!document.querySelector(".context-menu")`);
+    assert.doesNotMatch(await page.text(".context-menu"), /Позвонить/);
+  },
+
+  "личка: время посещения свежее и стареет само": async (page, assert) => {
+    await page.open();
+    await page.click(".direct", "Марат");
+    await page.until(`window.mock.calls.some(([n, a]) => n === "refresh_seen" && a.userId === 4)`, "спросили у Telegram");
+    const minutes = (n) => page.run(`void mock.emit("user_status", { user_id: 4, seen: { k: "at", v: Math.floor(Date.now() / 1000) - ${n} * 60 } })`);
+    await minutes(3);
+    await page.until(`document.querySelector(".chat-name small")?.innerText === "был(а) 3 минуты назад"`);
+    await page.run(`void mock.emit("user_status", { user_id: 4, seen: { k: "online" } })`);
+    await page.until(`document.querySelector(".chat-name small.accent")?.innerText === "в сети"`);
+    await page.until(`[...document.querySelectorAll(".direct")].find((e) => e.innerText.includes("Марат")).querySelector(".with-status.online")`);
+    await minutes(0);
+    await page.until(`document.querySelector(".chat-name small")?.innerText === "был(а) только что" && !document.querySelector(".chat-name small.accent")`);
+  },
+
+  "каналы: переименование текстового и голосового": async (page, assert) => {
+    await enter(page);
+    const menu = (name) => page.run(`void [...document.querySelectorAll(".channel")].find((e) => e.innerText.includes(${JSON.stringify(name)})).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 200, clientY: 200 }))`);
+    await menu("общий");
+    await page.click(".context-menu button", "Переименовать");
+    await page.until(`document.querySelector(".dialog input")?.value === "общий"`);
+    assert.equal(await page.run(`document.querySelector(".dialog form > button").disabled`), true, "имя то же самое");
+    await page.type(".dialog input", "болталка");
+    await page.shot("rename");
+    await page.click(".dialog form > button", "Сохранить");
+    await page.until(`document.querySelector(".chat-name")?.innerText.includes("болталка")`, "и в заголовке открытого чата");
+    await page.until(`document.querySelector(".sidebar").innerText.includes("болталка")`);
+    await menu("Музыка");
+    await page.click(".context-menu button", "Переименовать");
+    await page.type(".dialog input", "Кино");
+    await page.click(".dialog form > button", "Сохранить");
+    await page.until(`document.querySelector(".sidebar").innerText.includes("Кино")`);
+    assert.deepEqual(await page.called("rename_channel"), [
+      { serverId: -1001, topicId: 1, voice: false, name: "болталка" },
+      { serverId: -1001, topicId: 20, voice: true, name: "Кино" },
+    ]);
+  },
+
+  "чат: вставленное фото показывается до отправки, с подписью": async (page, assert) => {
+    await enter(page);
+    const paste = (selector, name, color, type = "image/png") => page.run(`(async () => {
+      const canvas = Object.assign(document.createElement("canvas"), { width: 640, height: 360 });
+      const paint = canvas.getContext("2d"); paint.fillStyle = "${color}"; paint.fillRect(0, 0, 640, 360);
+      const blob = await new Promise((done) => canvas.toBlob(done, "image/png"));
+      const data = new DataTransfer(); data.items.add(new File([blob], "${name}", { type: "${type}" }));
+      // У настоящего ClipboardEvent, созданного скриптом, Firefox файлы не отдаёт.
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: data });
+      document.querySelector("${selector}").dispatchEvent(event);
+    })()`);
+    await page.type(".composer textarea", "смотрите");
+    await paste(".composer textarea", "закат.png", "tomato");
+    await page.until(`document.querySelector(".outgoing img")?.naturalWidth === 640`, "предпросмотр");
+    assert.equal(await page.run(`document.querySelector(".dialog textarea").value`), "смотрите");
+    assert.equal((await page.called("send_file")).length, 0, "без подтверждения ничего не ушло");
+    await page.until(`document.activeElement === document.querySelector(".dialog textarea")`, "можно сразу писать подпись");
+    await page.shot("photo-preview");
+    // Передумали: фото не уходит, а текст остаётся.
+    await page.click(".dialog .buttons button", "Отмена");
+    await page.until(`!document.querySelector(".dialog")`);
+    assert.equal(await page.run(`document.querySelector(".composer textarea").value`), "смотрите");
+    // Вставили не то — вторая вставка заменяет первую.
+    await paste(".composer textarea", "не то.png", "gray");
+    await page.until(`document.querySelector(".outgoing small")?.innerText.includes("не то.png")`);
+    await paste(".dialog textarea", "море.png", "steelblue");
+    await page.until(`document.querySelector(".outgoing small")?.innerText.includes("море.png")`);
+    await page.until(`document.querySelector(".outgoing img")?.naturalWidth === 640`, "новый предпросмотр");
+    await page.type(".dialog textarea", "море!");
+    await page.key(".dialog textarea", "Enter");
+    await page.until(`window.mock.calls.some(([n]) => n === "send_file")`);
+    const [sent, ...rest] = await page.called("send_file");
+    assert.equal(rest.length, 0);
+    assert.equal(decodeURIComponent(sent.headers["x-name"]), "море.png");
+    assert.equal(decodeURIComponent(sent.headers["x-caption"]), "море!");
+    assert.equal(sent.headers["x-plain"], "false");
+    assert.ok(sent.size > 100);
+    await page.until(`!document.querySelector(".dialog") && document.querySelector(".composer textarea").value === ""`);
+    // То, что картинкой не откроется, всё равно можно отправить.
+    await paste(".composer textarea", "архив.zip", "gray", "application/zip");
+    await page.until(`!!document.querySelector(".outgoing > .glyph")`);
+    assert.doesNotMatch(await page.text(".dialog"), /Без сжатия/);
   },
 };

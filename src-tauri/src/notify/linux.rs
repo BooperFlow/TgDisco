@@ -12,7 +12,7 @@ use tokio::sync::OnceCell;
 use zbus::zvariant::Value;
 use zbus::{Connection, MatchRule, MessageStream, message::Type};
 
-use super::{Card, Place};
+use super::{Card, Place, Ring};
 use crate::core::Core;
 
 const NAME: &str = "org.freedesktop.Notifications";
@@ -25,6 +25,7 @@ struct Desktop {
 }
 
 static DESKTOP: OnceCell<Desktop> = OnceCell::const_new();
+static RINGING: Mutex<Option<u32>> = Mutex::new(None);
 static SHOWN: Mutex<Option<HashMap<Place, u32>>> = Mutex::new(None);
 
 pub fn start(core: &Arc<Core>) {
@@ -99,6 +100,42 @@ pub async fn hide(place: Place) -> Result<()> {
     Ok(())
 }
 
+/// Мелодию играет само приложение, поэтому уведомление беззвучное.
+pub async fn ring(ring: Option<&Ring>) -> Result<()> {
+    let known = RINGING.lock().take();
+    let Some(ring) = ring else {
+        let Some(id) = known else { return Ok(()) };
+        let bus = &desktop().await?.bus;
+        let _ = bus.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &(id,)).await;
+        return Ok(());
+    };
+    let desktop = desktop().await?;
+    let picture = ring.avatar.as_ref().map(|path| path.to_string_lossy().into_owned());
+    let mut hints = HashMap::from([
+        ("desktop-entry", Value::from("TgDisco")),
+        ("category", Value::from("call.incoming")),
+        ("suppress-sound", Value::from(true)),
+        // Срочные рабочий стол показывает и поверх «не беспокоить», и не убирает сам.
+        ("urgency", Value::from(2_u8)),
+    ]);
+    if let Some(picture) = &picture {
+        hints.insert("image-path", Value::from(picture.as_str()));
+    }
+    let request = (
+        "TgDisco",
+        known.unwrap_or(0),
+        "tgdisco",
+        ring.name.as_str(),
+        ring.body(),
+        &["default", "Открыть", "answer", "Ответить", "decline", "Отклонить"][..],
+        hints,
+        0i32,
+    );
+    let answer = desktop.bus.call_method(Some(NAME), PATH, Some(NAME), "Notify", &request).await?;
+    *RINGING.lock() = Some(answer.body().deserialize()?);
+    Ok(())
+}
+
 async fn listen(core: Weak<Core>) -> Result<()> {
     let bus = &desktop().await?.bus;
     let rule = MatchRule::builder().msg_type(Type::Signal).interface(NAME)?.build();
@@ -115,6 +152,16 @@ async fn listen(core: Weak<Core>) -> Result<()> {
             }
             Some("ActionInvoked") => {
                 let (id, action): (u32, String) = signal.body().deserialize()?;
+                if *RINGING.lock() == Some(id) {
+                    let Some(core) = core.upgrade() else { return Ok(()) };
+                    if action != "decline" {
+                        focus(&core, token.take());
+                    }
+                    if action != "default" {
+                        super::pressed(&core, action == "answer");
+                    }
+                    continue;
+                }
                 let Some(place) = place_of(id) else { continue };
                 let Some(core) = core.upgrade() else { return Ok(()) };
                 if action == "read" {

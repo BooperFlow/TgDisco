@@ -8,8 +8,8 @@ use grammers_client::peer::Peer;
 use grammers_session::types::{ChannelState, PeerId, PeerKind};
 use grammers_tl_types as tl;
 use tgd_shared::{
-    Attachment, AttachmentKind, DirectChat, Entity, EntityKind, Message, Overview, Reaction,
-    ReplyPreview, Server, ServerChannels, TextChannel, User, VoiceChannel, pack_waveform,
+    AppEvent, Attachment, AttachmentKind, DirectChat, Entity, EntityKind, Message, Overview,
+    Reaction, ReplyPreview, Server, ServerChannels, TextChannel, User, VoiceChannel, pack_waveform,
     unpack_waveform,
 };
 use tl::enums::MessageEntity as E;
@@ -94,7 +94,7 @@ impl Telegram {
                 id: server.id,
                 name: server.title.clone(),
                 username: None,
-                online: false,
+                seen: Default::default(),
                 bot: false,
                 avatar: server.avatar.clone(),
             });
@@ -110,7 +110,7 @@ impl Telegram {
         channels.voice.push(VoiceChannel {
             server_id,
             topic_id: None,
-            name: "Общий".into(),
+            name: self.known_call_title(server_id).unwrap_or_else(|| "Общий".into()),
             room_id: Some(server_id),
             active: false,
             participants: Vec::new(),
@@ -278,6 +278,8 @@ impl Telegram {
         self.send(chat, topic, reply_to, message).await
     }
 
+    /// `plain` — фото уйдёт файлом, без пережатия.
+    #[expect(clippy::too_many_arguments)]
     pub async fn send_file(
         &self,
         chat: i64,
@@ -286,6 +288,7 @@ impl Telegram {
         name: &str,
         data: Vec<u8>,
         caption: &str,
+        plain: bool,
     ) -> Result<Message> {
         if data.is_empty() {
             bail!("Файл пустой");
@@ -297,7 +300,8 @@ impl Telegram {
         let (caption, entities) = markup::parse(caption.trim());
         let message = InputMessage::new().text(caption).fmt_entities(entities);
         // Telegram принимает как фото только эти форматы и не больше 10 МБ.
-        let photo = matches!(mime.essence_str(), "image/jpeg" | "image/png" | "image/webp")
+        let photo = !plain
+            && matches!(mime.essence_str(), "image/jpeg" | "image/png" | "image/webp")
             && size < 10 * 1024 * 1024;
         let message = if photo {
             message.photo(uploaded)
@@ -468,7 +472,7 @@ impl Telegram {
         self.remember(&users, &[]).await;
         let mut members: Vec<User> =
             users.iter().map(|user| self.directory.remember_user(user)).collect();
-        members.sort_by_cached_key(|u| (!u.online, u.bot, u.name.to_lowercase()));
+        members.sort_by_cached_key(|u| (!u.online(), u.bot, u.name.to_lowercase()));
         Ok(members)
     }
 
@@ -549,6 +553,60 @@ impl Telegram {
                 _ => None,
             })
             .context("Telegram не вернул созданную тему")
+    }
+
+    /// Переименовывает канал для всех. `topic` пуст у каналов, которые есть в группе и без тем.
+    pub async fn rename_channel(
+        &self,
+        server_id: i64,
+        topic: Option<i32>,
+        voice: bool,
+        name: &str,
+    ) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("Введите название");
+        }
+        if rooms::voice_topic_name(name).is_some() {
+            bail!("Название не может начинаться с 🔊");
+        }
+        match (topic, voice) {
+            (None, true) => self.rename_call(server_id, name).await?,
+            (Some(topic), true) => {
+                self.edit_topic(server_id, topic, &rooms::voice_title(name)).await?;
+                self.rename_room(server_id, topic, name).await;
+            }
+            (Some(topic), false) => self.edit_topic(server_id, topic, name).await?,
+            (None, false) => {
+                if self.peer(server_id).await?.id.kind() != PeerKind::Channel {
+                    bail!(
+                        "Это простая группа, и канал в ней всегда один. Откройте новичкам историю \
+                         переписки в официальном Telegram: группа станет супергруппой, и каналы \
+                         можно будет называть"
+                    );
+                }
+                // Имя бывает только у темы, поэтому сначала включаем их.
+                self.set_forum(server_id, true).await?;
+                self.edit_topic(server_id, GENERAL_TOPIC, name).await?;
+                self.emit(AppEvent::ServersChanged);
+            }
+        }
+        self.emit(AppEvent::ChannelsChanged { server_id });
+        Ok(())
+    }
+
+    async fn edit_topic(&self, server_id: i64, topic_id: i32, title: &str) -> Result<()> {
+        let request = tl::functions::messages::EditForumTopic {
+            peer: self.input_peer(server_id).await?,
+            topic_id,
+            title: Some(title.chars().take(128).collect()),
+            icon_emoji_id: None,
+            closed: None,
+            hidden: None,
+        };
+        let updates = self.client.invoke(&request).await?;
+        self.remember_updates(&updates).await;
+        Ok(())
     }
 
     pub async fn invite_link(&self, chat: i64) -> Result<String> {
@@ -681,6 +739,7 @@ impl Telegram {
                 reactions: Vec::new(),
                 service: true,
                 pins: false,
+                missed_call: false,
             },
             tl::enums::Message::Message(m) => {
                 let chat_id = dialog_id(m.peer_id.clone());
@@ -710,6 +769,7 @@ impl Telegram {
                     reactions: m.reactions.as_ref().map(reactions).unwrap_or_default(),
                     service: false,
                     pins: false,
+                    missed_call: false,
                 }
             }
             tl::enums::Message::Service(m) => {
@@ -736,6 +796,9 @@ impl Telegram {
                     reactions: Vec::new(),
                     service: true,
                     pins: matches!(m.action, tl::enums::MessageAction::PinMessage),
+                    missed_call: !m.out
+                        && matches!(&m.action, tl::enums::MessageAction::PhoneCall(call)
+                        if matches!(call.reason, Some(tl::enums::PhoneCallDiscardReason::Missed))),
                 }
             }
         }
@@ -1047,13 +1110,36 @@ fn service_text(action: &tl::enums::MessageAction) -> String {
         A::GroupCall(call) if call.duration.is_some() => "завершает голосовой чат".into(),
         A::GroupCall(_) => "запускает голосовой чат".into(),
         A::InviteToGroupCall(_) => "зовёт в голосовой чат".into(),
+        A::PhoneCall(call) => phone_text(call),
         _ => "обновляет сервер".into(),
+    }
+}
+
+fn phone_text(call: &tl::types::MessageActionPhoneCall) -> String {
+    use tl::enums::PhoneCallDiscardReason as R;
+    let calls = if call.video { "звонит с видео" } else { "звонит" };
+    match (call.duration.filter(|seconds| *seconds > 0), &call.reason) {
+        (Some(seconds), _) => format!("{calls}: разговор {}:{:02}", seconds / 60, seconds % 60),
+        (None, Some(R::Busy)) => format!("{calls}: вызов отклонён"),
+        (None, Some(R::Missed)) => format!("{calls}: без ответа"),
+        (None, _) => calls.into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calls_are_told_in_words() {
+        let call = |video, duration, reason| {
+            phone_text(&tl::types::MessageActionPhoneCall { video, call_id: 1, reason, duration })
+        };
+        use tl::enums::PhoneCallDiscardReason as R;
+        assert_eq!(call(false, Some(65), Some(R::Hangup)), "звонит: разговор 1:05");
+        assert_eq!(call(true, None, Some(R::Missed)), "звонит с видео: без ответа");
+        assert_eq!(call(false, None, Some(R::Busy)), "звонит: вызов отклонён");
+    }
 
     #[test]
     fn recognises_invite_links() {

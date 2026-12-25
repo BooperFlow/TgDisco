@@ -7,6 +7,8 @@ use crate::User;
 pub enum VoiceStatus {
     #[default]
     Idle,
+    /// Вызываем человека и ждём, пока он ответит.
+    Calling,
     Connecting,
     Connected,
     Reconnecting,
@@ -26,6 +28,68 @@ pub struct VoiceState {
     pub camera: bool,
     pub screen: bool,
     pub participants: Vec<VoiceParticipant>,
+    /// Личный звонок, а не голосовой канал.
+    #[serde(default)]
+    pub direct: Option<DirectCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectCall {
+    pub user: User,
+    /// Вызов уже дошёл до устройства человека.
+    pub ringing: bool,
+    /// Четыре эмодзи: совпали у обоих — разговор никто не подслушивает.
+    pub emojis: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IncomingCall {
+    pub user: User,
+    pub video: bool,
+}
+
+/// Числа для обмена ключами личного звонка; выдаёт Telegram.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyNumbers {
+    pub g: i32,
+    pub p: Vec<u8>,
+    pub random: Vec<u8>,
+}
+
+/// Что умеет сторона личного звонка.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PhoneProtocol {
+    pub min_layer: i32,
+    pub max_layer: i32,
+    pub udp_p2p: bool,
+    pub udp_reflector: bool,
+    pub versions: Vec<String>,
+}
+
+/// Сервер, через который собеседники находят друг друга.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PhoneServer {
+    pub id: i64,
+    pub ipv4: String,
+    pub ipv6: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub turn: bool,
+    pub stun: bool,
+    pub tcp: bool,
+    /// Метка ретранслятора Telegram.
+    pub peer_tag: Option<Vec<u8>>,
+}
+
+/// Всё, что нужно для соединения, когда ключи уже есть.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PhoneRoute {
+    pub servers: Vec<PhoneServer>,
+    pub versions: Vec<String>,
+    /// Можно ли соединяться напрямую: тогда собеседник узнаёт IP-адрес.
+    pub direct: bool,
+    pub parameters: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

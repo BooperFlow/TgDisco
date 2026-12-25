@@ -14,11 +14,30 @@ use crate::widgets::{Avatar, Glyph, Icon, Popover, Toggle, UserAvatar};
 pub fn seen(seen: Seen) -> String {
     match seen {
         Seen::Online => "в сети".into(),
-        Seen::At(date) => format!("был(а) в сети {}", crate::chat::moment(date)),
+        Seen::At(date) => {
+            let now = js_sys::Date::now() as i64 / 1000;
+            let when = minutes_ago(now - date).unwrap_or_else(|| crate::chat::moment(date));
+            format!("был(а) {when}")
+        }
         Seen::Recently => "был(а) недавно".into(),
         Seen::Week => "был(а) на этой неделе".into(),
         Seen::Month => "был(а) в этом месяце".into(),
         Seen::Hidden => "был(а) давно".into(),
+    }
+}
+
+/// Последний час считаем в минутах, дальше понятнее время на часах.
+fn minutes_ago(seconds: i64) -> Option<String> {
+    let minutes = seconds / 60;
+    let word = match (minutes % 10, minutes % 100) {
+        (1, n) if n != 11 => "минуту",
+        (2..=4, n) if !(12..=14).contains(&n) => "минуты",
+        _ => "минут",
+    };
+    match minutes {
+        ..1 => Some("только что".into()),
+        1..60 => Some(format!("{minutes} {word} назад")),
+        _ => None,
     }
 }
 
@@ -71,6 +90,7 @@ pub fn ProfileView(id: i64) -> impl IntoView {
             return view! { <div class="spinner"></div> }.into_any();
         };
         let mute = RwSignal::new(false);
+        let can_call = !user.bot && id != crate::calls::SERVICE;
         let (title, blocking) = (user.name.clone(), user.clone());
         view! {
             <div class="profile-head">
@@ -80,13 +100,13 @@ pub fn ProfileView(id: i64) -> impl IntoView {
             </div>
             {(!me).then(|| view! {
                 <div class="deeds">
-                    <Deed icon=Icon::Chat label="Написать" on_press=move || app.write_to(OpenChat {
-                        chat_id: id,
-                        topic_id: None,
-                        title: title.clone(),
-                        direct: true,
-                        closed: false,
-                    }) />
+                    <Deed icon=Icon::Chat label="Написать" on_press=move || app.write_to(OpenChat::person(id, title.clone())) />
+                    {can_call.then(|| view! {
+                        <Deed icon=Icon::Call label="Позвонить" on_press=move || {
+                            app.dialog.set(None);
+                            crate::calls::call(app, id, false);
+                        } />
+                    })}
                     <span class="menu-anchor">
                         <Deed
                             icon=if muted { Icon::BellOff } else { Icon::Bell }
@@ -100,7 +120,7 @@ pub fn ProfileView(id: i64) -> impl IntoView {
                 </div>
             })}
             <Show when=talking>
-                <PersonVolume id label="Громкость в голосовом канале" />
+                <PersonVolume id label="Громкость голоса" />
             </Show>
             <div class="facts">
                 {phone.map(|phone| view! { <Fact icon=Icon::Phone value=phone label="Телефон" /> })}
@@ -403,7 +423,7 @@ fn Members(
         </Show>
         <Show when=move || members.with(Option::is_none)><div class="spinner"></div></Show>
         <div class="group-members">
-            <For each=found key=|m| (m.user.id, m.role as u8, m.user.online) let:member>
+            <For each=found key=|m| (m.user.id, m.role as u8, m.user.online()) let:member>
                 {
                     let GroupMember { user, role, title } = member;
                     let me = app.me().is_some_and(|me| me.id == user.id);
@@ -418,7 +438,7 @@ fn Members(
                             app.show_menu(&event, Target::Person { user: menu.clone(), group: Some(id) });
                         }>
                             <button class="member-open" on:click=move |_| app.dialog.set(Some(Dialog::Profile(opened)))>
-                                <span class="with-status" class:online=user.online><UserAvatar user=user.clone() /></span>
+                                <span class="with-status" class:online=user.online()><UserAvatar user=user.clone() /></span>
                                 <span>{user.name.clone()}</span>
                             </button>
                             {(!badge.is_empty()).then(|| view! { <small class="tag">{badge}</small> })}
@@ -443,7 +463,19 @@ fn Members(
 
 #[cfg(test)]
 mod tests {
-    use super::people;
+    use super::{minutes_ago, people};
+
+    #[test]
+    fn the_last_hour_is_told_in_minutes() {
+        let ago = |seconds| minutes_ago(seconds);
+        assert_eq!(ago(-70).as_deref(), Some("только что"), "часы компьютера отстали");
+        assert_eq!(ago(59).as_deref(), Some("только что"));
+        assert_eq!(ago(60).as_deref(), Some("1 минуту назад"));
+        assert_eq!(ago(3 * 60 + 5).as_deref(), Some("3 минуты назад"));
+        assert_eq!(ago(11 * 60).as_deref(), Some("11 минут назад"));
+        assert_eq!(ago(59 * 60 + 59).as_deref(), Some("59 минут назад"));
+        assert_eq!(ago(3600), None);
+    }
 
     #[test]
     fn counts_are_declined() {

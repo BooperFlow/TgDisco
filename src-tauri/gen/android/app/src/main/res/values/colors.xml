@@ -3,5 +3,6 @@
     <!-- Те же цвета, что в ui/style.css. -->
     <color name="background">#141C1F</color>
     <color name="accent">#23C4A9</color>
+    <color name="quiet">#3A474B</color>
     <color name="danger">#F0716A</color>
 </resources>

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::Seen;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum AuthState {
@@ -23,10 +25,17 @@ pub struct User {
     pub id: i64,
     pub name: String,
     pub username: Option<String>,
-    pub online: bool,
+    #[serde(default)]
+    pub seen: Seen,
     pub bot: bool,
     /// Ключ для команды `media`; `None` — аватара нет.
     pub avatar: Option<String>,
+}
+
+impl User {
+    pub fn online(&self) -> bool {
+        self.seen == Seen::Online
+    }
 }
 
 /// Группа Telegram, показанная как сервер.
@@ -134,6 +143,9 @@ pub struct Message {
     /// Служебное сообщение о том, что другое сообщение закрепили.
     #[serde(default)]
     pub pins: bool,
+    /// Служебное сообщение о звонке нам, на который не ответили.
+    #[serde(default)]
+    pub missed_call: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

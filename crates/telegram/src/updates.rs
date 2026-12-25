@@ -16,14 +16,21 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::{sleep, timeout};
 
 use crate::calls::{CallHandle, CallParticipant};
-use crate::directory::is_online;
+use crate::phone::PhoneSignal;
 use crate::{Telegram, dialog_id, rooms};
 
 /// Новости звонков для голосового контроллера.
 #[derive(Debug)]
 pub enum CallSignal {
-    Participants { chat: i64, changed: Vec<CallParticipant> },
-    Ended { chat: i64 },
+    Participants {
+        chat: i64,
+        changed: Vec<CallParticipant>,
+    },
+    Ended {
+        chat: i64,
+    },
+    /// Личный звонок.
+    Phone(PhoneSignal),
 }
 
 /// Группа, в которой это сообщение меняет список каналов: тему создали или переименовали либо
@@ -162,6 +169,7 @@ impl Telegram {
     /// Смотрят ли на приложение. Пока телефон спал или менял сеть, соединение могло тихо
     /// умереть, поэтому вернувшемуся человеку связь проверяем сразу.
     pub fn set_visible(&self, visible: bool) {
+        self.visible.send_replace(visible);
         self.link.state.visible.store(visible, Relaxed);
         self.link.state.changed.notify_one();
     }
@@ -175,7 +183,7 @@ impl Telegram {
     }
 
     /// Узнаёт имя, если Telegram прислал только номер. Без этого автором был бы «Неизвестный».
-    async fn meet(&self, id: i64) {
+    pub(crate) async fn meet(&self, id: i64) {
         if id == 0 || self.directory.knows(id) {
             return;
         }
@@ -186,7 +194,7 @@ impl Telegram {
         }
     }
 
-    async fn look_up(&self, id: i64) -> Result<()> {
+    pub(crate) async fn look_up(&self, id: i64) -> Result<()> {
         use tl::enums::InputPeer;
         use tl::functions::{channels, messages, users};
         let chats = match self.input_peer(id).await? {
@@ -217,7 +225,7 @@ impl Telegram {
         Ok(())
     }
 
-    async fn new_message(&self, raw: &tl::enums::Message) {
+    pub(crate) async fn new_message(&self, raw: &tl::enums::Message) {
         let (peer, author) = match raw {
             tl::enums::Message::Message(m) => (&m.peer_id, &m.from_id),
             tl::enums::Message::Service(m) => (&m.peer_id, &m.from_id),
@@ -289,9 +297,12 @@ impl Telegram {
                 self.typing_event(chat, None, dialog_id(u.from_id), &u.action);
             }
             U::UserStatus(u) => {
-                let online = is_online(&u.status);
-                self.directory.set_online(u.user_id, online);
-                self.emit(AppEvent::UserStatus { user_id: u.user_id, online });
+                let seen = self.directory.set_status(u.user_id, &u.status);
+                self.emit(AppEvent::UserStatus { user_id: u.user_id, seen });
+            }
+            U::PhoneCall(u) => self.phone_changed(u.phone_call).await,
+            U::PhoneCallSignalingData(u) => {
+                self.phone_signal(PhoneSignal::Data { id: u.phone_call_id, data: u.data });
             }
             U::Channel(_) | U::Chat(_) => self.emit(AppEvent::ServersChanged),
             U::GroupCall(u) => self.call_changed(u),
@@ -311,6 +322,7 @@ impl Telegram {
         let Some(chat) = chat else { return };
         match update.call {
             tl::enums::GroupCall::Call(call) => {
+                self.note_call_title(call.id, call.title);
                 self.note_call(
                     chat,
                     Some(CallHandle { id: call.id, access_hash: call.access_hash }),

@@ -6,22 +6,24 @@ use leptos::task::spawn_local;
 use serde_json::{Value, json};
 use tgd_shared::{
     Attachment, AttachmentKind, AuthState, DoubleClick, EntityKind, Message, PluginInfo, Reaction,
-    Span, User, split_spans,
+    Seen, Span, User, split_spans,
 };
 use wasm_bindgen::JsCast;
 use web_sys::{KeyboardEvent, MouseEvent};
 
-use crate::api::{self, PickedFile};
+use crate::api;
+use crate::calls::{CallButtons, SERVICE};
 use crate::emoji::{self, CustomEmoji, EmojiPanel};
 use crate::media::{RoundVideo, Sound, StickerView, clock};
 use crate::menus::MuteItems;
+use crate::outgoing;
+use crate::people::seen;
 use crate::player::{self, PlayerBar};
 use crate::state::{Action, App, Dialog, History, OpenChat, Place, Screen, Target, app};
 use crate::stickers::StickerPanel;
 use crate::widgets::{Glyph, Icon, IconButton, Popover, UserAvatar};
 
 pub const QUICK_REACTIONS: [&str; 8] = ["👍", "❤", "🔥", "😁", "😢", "🎉", "🤔", "👎"];
-const MAX_FILE: u32 = 200 * 1024 * 1024;
 
 /// Правая часть окна: чат, сцена голосового канала или приглашение что-нибудь выбрать.
 #[component]
@@ -143,6 +145,10 @@ fn Chat(chat: OpenChat) -> impl IntoView {
         input: NodeRef::new(),
     };
     on_cleanup(move || {
+        // Окно с файлом пишет подпись сюда же, без чата ему нельзя.
+        if app.dialog.try_with_untracked(|d| *d == Some(Dialog::SendFile)) == Some(true) {
+            app.dialog.try_set(None);
+        }
         // Вышли из аккаунта: следующему чужие черновики ни к чему.
         if !matches!(app.auth.get_untracked(), AuthState::Ready { .. }) {
             return;
@@ -167,8 +173,25 @@ fn Chat(chat: OpenChat) -> impl IntoView {
         o.directs.iter().find(|d| d.id == id).map(|d| d.user.clone())
     };
     let person = app.overview.with_untracked(known);
-    let online =
-        Memo::new(move |_| app.overview.with(|o| known(o).is_some_and(|user| user.online)));
+    let bot = person.as_ref().is_some_and(|user| user.bot);
+    let myself = app.me().is_some_and(|me| me.id == id);
+    let alive = direct && !bot && !myself && id != SERVICE;
+    if alive {
+        app.ask_seen(id);
+    }
+    let last_seen = Memo::new(move |_| {
+        let fresh = app.seen.with(|seen| seen.get(&id).copied());
+        fresh.or_else(|| app.overview.with(|o| known(o).map(|user| user.seen)))
+    });
+    let online = Memo::new(move |_| last_seen.get() == Some(Seen::Online));
+    let status = move || {
+        app.clock.track();
+        match alive {
+            true => last_seen.get().map(seen),
+            false if bot => Some("бот".into()),
+            false => None,
+        }
+    };
     view! {
         <header class="main-title">
             <BackButton />
@@ -179,10 +202,11 @@ fn Chat(chat: OpenChat) -> impl IntoView {
                 {(!direct).then(|| view! { <span class="hash">"#"</span> })}
                 <span class="chat-name">
                     <strong>{chat.title.clone()}</strong>
-                    <Show when=move || direct && online.get()><small class="accent">"в сети"</small></Show>
+                    {move || status().map(|status| view! { <small class:accent=move || online.get()>{status}</small> })}
                 </span>
             </button>
             <span class="spacer"></span>
+            {alive.then(|| view! { <CallButtons user=id /> })}
             <PluginPanels />
             <span class="menu-anchor">
                 <IconButton
@@ -218,7 +242,7 @@ fn Chat(chat: OpenChat) -> impl IntoView {
                     let chat = dropped.clone();
                     spawn_local(async move {
                         if let Some(file) = api::transferred_file(transfer).await {
-                            send_file(app, chat, draft, file);
+                            offer(app, chat, draft, file);
                         }
                     });
                 }
@@ -273,7 +297,7 @@ pub fn PluginPanels() -> impl IntoView {
 fn Members() -> impl IntoView {
     let app = app();
     let group = move |online: bool| {
-        app.members.get().into_iter().filter(|u| u.online == online).collect::<Vec<_>>()
+        app.members.get().into_iter().filter(|u| u.online() == online).collect::<Vec<_>>()
     };
     let list = move |title: &'static str, online: bool| {
         view! {
@@ -814,40 +838,24 @@ fn start_editing(draft: Draft, message: &Message) {
     focus(draft);
 }
 
-fn send_file(app: App, chat: OpenChat, draft: Draft, file: PickedFile) {
-    if file.data.length() > MAX_FILE {
-        return app.toast(true, "Файлы больше 200 МБ отправляйте через сам Telegram");
+/// Показывает файл перед отправкой. Набранный текст становится его подписью.
+fn offer(app: App, chat: OpenChat, draft: Draft, file: api::PickedFile) {
+    // Файлом чужое сообщение не исправить: правку откладываем.
+    if draft.editing.get_untracked().is_some() {
+        draft.editing.set(None);
+        draft.text.set(String::new());
     }
-    let caption = draft.text.get_untracked();
-    draft.text.set(String::new());
-    let mut headers = json!({
-        "x-chat": chat.chat_id.to_string(),
-        "x-name": file.name,
-        "x-caption": caption,
-    });
-    for (name, value) in
-        [("x-topic", chat.topic_id), ("x-reply", draft.reply.get_untracked().map(|m| m.id))]
-    {
-        if let Some(value) = value {
-            headers[name] = value.to_string().into();
-        }
-    }
-    draft.reply.set(None);
-    app.toast(false, format!("Отправляем {}", file.name));
-    spawn_local(async move {
-        match api::call_bytes::<Message>("send_file", file.data, headers).await {
-            Ok(message) => app.accept(message),
-            Err(error) => {
-                app.toast(true, error);
-                // Подпись жалко терять вместе с неудачной отправкой.
-                draft.text.try_update(|text| {
-                    if text.is_empty() {
-                        *text = caption;
-                    }
-                });
-            }
-        }
-    });
+    outgoing::offer(app, chat, file, draft.text, draft.reply);
+}
+
+/// Отправляет ли это нажатие сообщение. На телефоне Enter — новая строка, там есть кнопка, а во
+/// время набора иероглифов он подтверждает слово.
+pub fn enter_sends(app: App, event: &KeyboardEvent) -> bool {
+    event.key() == "Enter"
+        && !event.shift_key()
+        && !event.is_composing()
+        && !app.platform.with_untracked(|p| p.mobile)
+        && (event.ctrl_key() || app.settings.with_untracked(|s| s.appearance.enter_sends))
 }
 
 #[component]
@@ -913,14 +921,9 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
                 accept_hint(text);
             }
         }
-        // Во время набора иероглифов Enter подтверждает слово, а не сообщение.
-        "Enter" if !event.shift_key() && !event.is_composing() => {
-            // На телефоне Enter — это новая строка, для отправки есть кнопка.
-            let sends = app.settings.with_untracked(|s| s.appearance.enter_sends);
-            if !app.platform.with_untracked(|p| p.mobile) && (sends || event.ctrl_key()) {
-                event.prevent_default();
-                send();
-            }
+        "Enter" if enter_sends(app, &event) => {
+            event.prevent_default();
+            send();
         }
         // Сначала отменяем ответ или правку; следующее нажатие свернёт чат.
         "Escape"
@@ -1066,7 +1069,7 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
                 <IconButton icon=Icon::Attach label="Прикрепить файл" on_press=move || {
                     spawn_local(async move {
                         match api::pick_file("").await {
-                            Ok(Some(file)) => send_file(app, chat.get_value(), draft, file),
+                            Ok(Some(file)) => offer(app, chat.get_value(), draft, file),
                             Ok(None) => {}
                             Err(error) => app.toast(true, error),
                         }
@@ -1087,7 +1090,7 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
                             event.prevent_default();
                             spawn_local(async move {
                                 if let Some(file) = api::transferred_file(transfer.into()).await {
-                                    send_file(app, chat.get_value(), draft, file);
+                                    offer(app, chat.get_value(), draft, file);
                                 }
                             });
                         }

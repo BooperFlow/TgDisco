@@ -29,6 +29,10 @@ extern "C" {
         args: &str,
         chat: &str,
     ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_name = objectUrl)]
+    pub fn object_url(data: &js_sys::Uint8Array, mime: &str) -> String;
+    #[wasm_bindgen(js_name = revokeUrl)]
+    pub fn revoke_url(url: &str);
     #[wasm_bindgen(js_name = playVideo)]
     pub fn play_video(canvas: &web_sys::HtmlCanvasElement, key: &str) -> js_sys::Function;
     #[wasm_bindgen(js_name = showSticker)]
@@ -134,15 +138,22 @@ pub fn when_visible(element: &web_sys::Element, then: impl FnOnce() + 'static) {
     js_when_visible(element, &Closure::once_into_js(then));
 }
 
+#[derive(Clone)]
 pub struct PickedFile {
     pub name: String,
+    /// Как назвала тип сама система; бывает пустым.
+    pub mime: String,
     pub data: js_sys::Uint8Array,
 }
 
 impl PickedFile {
     fn from_js(value: JsValue) -> Option<Self> {
         let field = |name: &str| js_sys::Reflect::get(&value, &name.into()).ok();
-        Some(Self { name: field("name")?.as_string()?, data: field("data")?.dyn_into().ok()? })
+        Some(Self {
+            name: field("name")?.as_string()?,
+            mime: field("mime")?.as_string().unwrap_or_default(),
+            data: field("data")?.dyn_into().ok()?,
+        })
     }
 }
 

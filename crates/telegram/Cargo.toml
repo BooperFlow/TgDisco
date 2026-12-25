@@ -10,6 +10,7 @@ tgd-shared.workspace = true
 anyhow.workspace = true
 base64 = "0.22"
 grammers-client = { version = "0.12", features = ["proxy"] }
+grammers-crypto = "0.12"
 grammers-mtsender = "0.12"
 grammers-session = "0.12"
 grammers-tl-types = "0.12"

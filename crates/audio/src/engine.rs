@@ -14,7 +14,7 @@ use anyhow::Result;
 use parking_lot::Mutex;
 use tgd_shared::{AudioDevices, AudioSettings, MicLevel, VoiceProcessing};
 
-use crate::{FRAME, Mixer, VoiceChain, list_devices, to_i16};
+use crate::{FRAME, Mixer, Tone, VoiceChain, list_devices, to_i16};
 
 #[cfg(target_os = "android")]
 #[path = "engine_android.rs"]
@@ -56,6 +56,7 @@ struct Wanted {
     in_call: bool,
     mic_test: bool,
     recording: bool,
+    tone: bool,
     input: Option<String>,
     output: Option<String>,
     system: Option<String>,
@@ -64,6 +65,8 @@ struct Wanted {
 struct Shared {
     callbacks: AudioCallbacks,
     mixer: Mutex<Mixer>,
+    /// Гудки и сколько кадров они уже звучат.
+    tone: Mutex<Option<(Tone, u64)>>,
     /// Недавно сыгранный звук — опора для эхоподавителя.
     playback: Mutex<VecDeque<[f32; FRAME]>>,
     processing: Mutex<VoiceProcessing>,
@@ -89,6 +92,11 @@ impl Shared {
         self.mixer.lock().render(&mut stereo, master);
         if self.deafened.load(Relaxed) && !self.mic_test.load(Relaxed) {
             stereo.fill(0.0);
+        }
+        // Гудки слышно, даже если звук канала выключен: иначе звонок легко пропустить.
+        if let Some((tone, frame)) = &mut *self.tone.lock() {
+            tone.mix(*frame, master.min(1.0), &mut stereo);
+            *frame += 1;
         }
         let mono = std::array::from_fn(|i| (stereo[i * 2] + stereo[i * 2 + 1]) / 2.0);
         let mut playback = self.playback.lock();
@@ -116,6 +124,7 @@ impl AudioEngine {
         let shared = Arc::new(Shared {
             callbacks,
             mixer: Mutex::default(),
+            tone: Mutex::default(),
             playback: Mutex::default(),
             processing: Mutex::new(settings.processing.clone()),
             processing_version: AtomicU64::new(0),
@@ -166,6 +175,18 @@ impl AudioEngine {
                 w.system = None;
             }
         });
+    }
+
+    /// Включает гудки или звонок; `None` — тишина. Микрофон для них не открывается.
+    pub fn set_tone(&self, tone: Option<Tone>) {
+        {
+            let mut current = self.shared.tone.lock();
+            if current.map(|(known, _)| known) == tone {
+                return;
+            }
+            *current = tone.map(|tone| (tone, 0));
+        }
+        self.update(|w| w.tone = tone.is_some());
     }
 
     /// Проверка микрофона: пользователь слышит себя уже после обработки.
@@ -261,9 +282,9 @@ fn control_loop(
         }
 
         let wanted = shared.wanted.lock().clone();
-        let playing = wanted.in_call || wanted.mic_test;
-        let running = playing || wanted.recording;
-        idle = !running && wanted.system.is_none();
+        let playing = wanted.in_call || wanted.mic_test || wanted.tone;
+        let running = wanted.in_call || wanted.mic_test || wanted.recording;
+        idle = !playing && !running && wanted.system.is_none();
         let now_natural = platform::natural_microphone(&shared.processing.lock());
         if now_natural != natural {
             natural = now_natural;

@@ -113,12 +113,42 @@ pub enum EngineEvent {
     },
     /// Нажали кнопку в уведомлении о разговоре (Android).
     Control(CallControl),
+    /// Личный звонок: служебные данные для второй стороны, уже зашифрованные.
+    Signal {
+        chat: i64,
+        data: Vec<u8>,
+    },
+    /// Личный звонок: собеседник включил или выключил микрофон, камеру или показ экрана.
+    PeerMedia {
+        chat: i64,
+        media: PeerMedia,
+        active: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerMedia {
+    Microphone,
+    Camera,
+    Screen,
+}
+
+/// Номер, под которым приходят звук и видео собеседника в личном звонке. Настоящие номера
+/// источников там случайны, а собеседник один: камера и экран идут по очереди.
+pub const PEER: u32 = 1;
+
+/// Личный звонок отличается знаком: у людей номера положительные, у групп отрицательные.
+pub fn is_direct(chat: i64) -> bool {
+    chat > 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallControl {
     ToggleMute,
     Leave,
+    /// Ответить на входящий звонок.
+    Answer,
+    Decline,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

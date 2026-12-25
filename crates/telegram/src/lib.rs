@@ -9,6 +9,8 @@ mod groups;
 mod markup;
 mod media;
 mod notify;
+mod phone;
+mod presence;
 mod profiles;
 mod proxy;
 mod rooms;
@@ -20,6 +22,7 @@ use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicI64;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -31,6 +34,7 @@ use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use grammers_tl_types as tl;
 use parking_lot::{Mutex, RwLock};
 use tgd_shared::{AppEvent, ProxySettings};
+use tokio::sync::watch;
 
 pub use auth::{ApiCredentials, QrStep};
 pub use calls::{CallHandle, CallParticipant, JoinedCall, RemoteVideo, StreamPart};
@@ -38,6 +42,7 @@ pub use chats::preview;
 pub use error::{explain, is_refusal};
 pub use markup::parse as parse_markup;
 pub use notify::Attention;
+pub use phone::{HangUp, PhoneHandle, PhoneSignal};
 pub use updates::CallSignal;
 
 /// Куда уходят новости: интерфейсу и голосовому контроллеру.
@@ -58,6 +63,10 @@ pub struct Telegram {
     call_cache: Mutex<calls::CallCache>,
     rules: notify::Rules,
     link: updates::Link,
+    /// Приложение перед глазами.
+    visible: watch::Sender<bool>,
+    /// На сколько часы Telegram расходятся с нашими, секунды.
+    clock_shift: AtomicI64,
     /// Чаты, которые уже есть в списке интерфейса.
     listed: RwLock<HashSet<i64>>,
     stickers: stickers::Shelf,
@@ -121,6 +130,8 @@ impl Telegram {
             call_cache: Default::default(),
             rules: Default::default(),
             link,
+            visible: watch::Sender::new(false),
+            clock_shift: AtomicI64::new(0),
             listed: Default::default(),
             stickers: Default::default(),
             downloads: tokio::sync::Semaphore::new(3),
@@ -129,6 +140,7 @@ impl Telegram {
             tasks: Mutex::new(vec![runner]),
         });
         telegram.listen(updates);
+        telegram.tasks.lock().push(presence::start(&telegram));
         Ok(telegram)
     }
 

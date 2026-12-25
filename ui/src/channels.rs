@@ -5,7 +5,7 @@ use serde_json::json;
 use tgd_shared::{DirectChat, TextChannel, UpdateState, VoiceChannel, VoiceStatus};
 
 use crate::sound::{MicTest, Microphone, Mixer, NoiseChoice, PresetChips, Speakers};
-use crate::state::{Action, Dialog, OpenChat, Place, Screen, Tab, Target, app};
+use crate::state::{Action, Channel, Dialog, OpenChat, Place, Screen, Tab, Target, app};
 use crate::widgets::{Avatar, Glyph, Icon, IconButton, Popover, Unread, UserAvatar};
 
 #[component]
@@ -54,7 +54,7 @@ fn Directs() -> impl IntoView {
 type DirectKey = (i64, i32, bool, String, Option<String>, bool);
 
 fn direct_key(d: &DirectChat) -> DirectKey {
-    (d.id, d.unread, d.user.online, d.last_message.clone(), d.user.avatar.clone(), d.muted)
+    (d.id, d.unread, d.user.online(), d.last_message.clone(), d.user.avatar.clone(), d.muted)
 }
 
 /// Архив Telegram: здесь то же, что и на остальных устройствах.
@@ -120,7 +120,7 @@ fn DirectRow(direct: DirectChat) -> impl IntoView {
                 closed: false,
             })
         >
-            <span class="with-status" class:online=direct.user.online>
+            <span class="with-status" class:online=direct.user.online()>
                 <UserAvatar user=direct.user.clone() />
             </span>
             <span class="direct-text">
@@ -214,6 +214,13 @@ fn TextRow(channel: TextChannel) -> impl IntoView {
     let app = app();
     let (server_id, topic_id) = (channel.server_id, channel.topic_id);
     let opened = channel.clone();
+    let menu = Channel {
+        server_id,
+        topic_id,
+        voice: false,
+        name: channel.name.clone(),
+        muted: channel.muted,
+    };
     view! {
         <button
             class="channel"
@@ -222,6 +229,7 @@ fn TextRow(channel: TextChannel) -> impl IntoView {
             class:selected=move || {
                 matches!(app.screen.get(), Screen::Chat(chat) if chat.same(server_id, topic_id))
             }
+            on:contextmenu=move |event| app.show_menu(&event, Target::Channel(menu.clone()))
             on:click=move |_| app.open_channel(&opened)
         >
             <span class="hash">"#"</span>
@@ -266,8 +274,15 @@ fn VoiceRow(channel: VoiceChannel) -> impl IntoView {
         })
     });
     let joined = channel.clone();
+    let menu =
+        Channel { server_id, topic_id, voice: true, name: channel.name.clone(), muted: false };
     view! {
-        <button class="channel voice" class:selected=move || mine.get() on:click=move |_| app.join(&joined)>
+        <button
+            class="channel voice"
+            class:selected=move || mine.get()
+            on:contextmenu=move |event| app.show_menu(&event, Target::Channel(menu.clone()))
+            on:click=move |_| app.join(&joined)
+        >
             <Glyph icon=Icon::Speaker />
             <span class="channel-name">{channel.name}</span>
         </button>
@@ -362,15 +377,8 @@ fn VoiceBar() -> impl IntoView {
     view! {
         <Show when=move || voice.with(|v| v.status != VoiceStatus::Idle)>
             <div class="voice-bar">
-                <button class="voice-status" class:ok=connected on:click=move |_| {
-                    app.screen.set(Screen::Stage);
-                    app.detail_open.set(true);
-                }>
-                    <strong>{move || match voice.with(|v| v.status) {
-                        VoiceStatus::Connected => "Голос подключён",
-                        VoiceStatus::Reconnecting => "Восстанавливаем связь…",
-                        _ => "Подключаемся…",
-                    }}</strong>
+                <button class="voice-status" class:ok=connected on:click=move |_| app.show_stage()>
+                    <strong>{move || voice.with(crate::calls::status)}</strong>
                     <small>{move || voice.with(|v| v.channel_name.clone())}</small>
                 </button>
                 <IconButton
@@ -389,7 +397,9 @@ fn VoiceBar() -> impl IntoView {
                 />
                 <IconButton
                     icon=Icon::Leave
-                    label="Выйти из канала"
+                    label=Signal::derive(move || {
+                        if voice.with(|v| v.direct.is_some()) { "Завершить звонок" } else { "Выйти из канала" }.to_owned()
+                    })
                     class="danger"
                     on_press=move || app.act("leave_voice", json!({}))
                 />

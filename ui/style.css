@@ -349,6 +349,7 @@ form.inline input { flex: 1; }
 .chat-title { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 5px 8px; margin-left: -8px; --size: 34px; }
 .chat-title:hover { background: var(--raised); }
 .chat-name { display: grid; min-width: 0; line-height: 1.25; }
+.chat-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .accent { color: var(--accent); }
 .messages { flex: 1; overflow-y: auto; padding: 8px 0 14px; overflow-wrap: anywhere; font-size: calc(1rem * var(--scale, 1)); }
 [data-wallpaper=accent] .messages, .wallpapers .accent { background-image: linear-gradient(165deg, var(--accent-soft), transparent 55%, var(--accent-soft)); }
@@ -522,6 +523,24 @@ time { font-size: inherit; }
 
 /* ---------------------------------------------------------------- сцена */
 .stage { flex: 1; min-height: 0; padding: 16px; background: var(--rail); display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+.call-key { letter-spacing: 3px; cursor: help; white-space: nowrap; }
+.controls { flex: none; display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; padding: 0 12px 16px; background: var(--rail); }
+.round { width: 48px; height: 48px; padding: 0; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--raised); color: var(--text); }
+.round:hover { background: var(--hover); }
+.round.on, .round.answer { background: var(--accent); color: var(--accent-ink); }
+.round.off { color: var(--danger); }
+.round.decline { background: var(--danger); color: var(--danger-ink); }
+.round.decline .glyph { transform: rotate(135deg); }
+.return-call { display: flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 16px; background: var(--accent); color: var(--accent-ink); white-space: nowrap; }
+.ringing { position: fixed; z-index: 45; top: calc(14px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: min(440px, calc(100% - 24px)); display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: var(--side); border: 1px solid var(--accent); border-radius: 18px; box-shadow: 0 12px 40px #0009; --size: 48px; }
+.ringing-text { flex: 1; min-width: 0; display: grid; }
+.ringing-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ringing-text small { color: var(--dim); }
+.outgoing { display: grid; gap: 6px; justify-items: center; }
+.outgoing :is(img, video) { max-width: 100%; max-height: min(46vh, 420px); border-radius: 12px; object-fit: contain; background: var(--rail); }
+.outgoing > .glyph { width: 48px; height: 48px; color: var(--dim); }
+.outgoing small, .outgoing-reply { color: var(--dim); overflow-wrap: anywhere; }
+.dialog textarea[aria-label="Подпись"] { width: 100%; resize: vertical; max-height: 30vh; }
 .stage-note { color: var(--warn); text-align: center; }
 .tiles { flex: 1; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); grid-auto-rows: minmax(170px, 1fr); }
 .tile { position: relative; display: grid; place-items: center; background: var(--main); border-radius: 14px; --size: 84px; min-height: 0; transition: box-shadow .12s; }
@@ -679,7 +698,8 @@ html:has(.overlay-window), .overlay-window { background: transparent; }
   .shell.detail { grid-template-columns: minmax(0, 1fr); }
   .shell.detail > .main { display: flex; }
   .shell.detail > :is(.rail, .sidebar) { display: none; }
-  .main-title { padding-left: 4px; }
+  .main-title { padding: 0 4px; gap: 4px; }
+  .main-title .icon-button { width: 38px; }
   .settings { grid-template-columns: minmax(0, 1fr); }
   .settings nav button { padding: 13px 8px; font-size: 1.02rem; }
   .settings nav button.selected { background: none; color: var(--dim); }

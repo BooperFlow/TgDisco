@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde::Serialize;
-use tgd_shared::{AppEvent, AuthState, Message};
-use tokio::sync::mpsc;
+use tgd_shared::{AppEvent, AuthState, IncomingCall, Message};
+use tokio::sync::{mpsc, watch};
 
 use crate::core::Core;
 
@@ -31,6 +31,8 @@ pub type Place = (i64, Option<i32>);
 /// Сколько последних сообщений помещается в уведомление.
 const LINES: usize = 6;
 const AVATAR_WAIT: Duration = Duration::from_secs(3);
+/// Звонок ждать не может: без фото он всё равно понятен.
+const RING_AVATAR_WAIT: Duration = Duration::from_millis(700);
 const SETTLE: Duration = Duration::from_millis(150);
 const GENERAL_TOPIC: i32 = 1;
 
@@ -72,6 +74,22 @@ impl Card {
     }
 }
 
+/// Входящий звонок, каким его показывает система.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Ring {
+    pub user: i64,
+    pub name: String,
+    pub video: bool,
+    pub avatar: Option<PathBuf>,
+}
+
+impl Ring {
+    #[cfg(not(target_os = "android"))]
+    fn body(&self) -> &'static str {
+        if self.video { "Звонит вам с видео" } else { "Звонит вам" }
+    }
+}
+
 enum Job {
     Message(Box<Message>),
     Read {
@@ -94,6 +112,7 @@ pub struct Notifier {
     viewing: Mutex<Option<Place>>,
     visible: AtomicBool,
     requested: Mutex<Option<Place>>,
+    ringing: watch::Sender<Option<IncomingCall>>,
 }
 
 fn place((chat, topic): Place) -> Place {
@@ -106,7 +125,13 @@ impl Notifier {
         let (sender, jobs) = mpsc::unbounded_channel();
         *self.jobs.lock() = Some(sender);
         tauri::async_runtime::spawn(work(Arc::downgrade(core), jobs));
+        tauri::async_runtime::spawn(ring(Arc::downgrade(core), self.ringing.subscribe()));
         platform::start(core);
+    }
+
+    /// Нам звонят; `None` — уже нет.
+    pub fn ring(&self, call: Option<IncomingCall>) {
+        self.ringing.send_replace(call);
     }
 
     fn push(&self, job: Job) {
@@ -119,7 +144,8 @@ impl Notifier {
     pub fn observe(&self, event: &AppEvent) {
         match event {
             AppEvent::NewMessage(message)
-                if !message.outgoing && (!message.service || message.pins) =>
+                if !message.outgoing
+                    && (!message.service || message.pins || message.missed_call) =>
             {
                 self.push(Job::Message(Box::new(message.clone())));
             }
@@ -188,6 +214,53 @@ pub async fn mark_read(core: &Core, chat: Place, up_to: i32) {
         }
         Err(error) => tracing::warn!("прочитано из уведомления: {error:#}"),
     }
+}
+
+/// Показывает входящий звонок. Идёт отдельно от сообщений, чтобы не ждать их.
+async fn ring(core: Weak<Core>, mut calls: watch::Receiver<Option<IncomingCall>>) {
+    while calls.changed().await.is_ok() {
+        let call = calls.borrow_and_update().clone();
+        let Some(core) = core.upgrade() else { return };
+        // Окно на компьютере, если оно перед глазами, покажет звонок само. А на телефоне
+        // вместе с уведомлением играет и мелодия.
+        let call = call.filter(|_| cfg!(target_os = "android") || !core.notifier.is_visible());
+        let ring = match call {
+            Some(call) => Some(describe(&core, call).await),
+            None => None,
+        };
+        // Пока грузилось фото, звонок мог закончиться.
+        if calls.has_changed().unwrap_or(false) {
+            continue;
+        }
+        if let Err(error) = platform::ring(ring.as_ref()).await {
+            tracing::warn!("уведомление о звонке: {error:#}");
+        }
+    }
+}
+
+async fn describe(core: &Core, call: IncomingCall) -> Ring {
+    let IncomingCall { user, video } = call;
+    if !core.store.settings().notifications.names {
+        return Ring {
+            user: user.id, name: "Входящий звонок".into(), video, avatar: None
+        };
+    }
+    let avatar = async { core.telegram().ok()?.avatar_file(user.id).await };
+    let avatar = tokio::time::timeout(RING_AVATAR_WAIT, avatar).await.ok().flatten();
+    Ring { user: user.id, name: user.name, video, avatar }
+}
+
+/// Кнопка в уведомлении о звонке. Экран разговора интерфейс откроет сам.
+#[cfg(not(target_os = "android"))]
+fn pressed(core: &Arc<Core>, answer: bool) {
+    let core = core.clone();
+    tauri::async_runtime::spawn(async move {
+        if !answer {
+            core.voice.decline().await;
+        } else if let Err(error) = core.voice.answer(None).await {
+            core.notice(true, tgd_telegram::explain(&error));
+        }
+    });
 }
 
 async fn work(core: Weak<Core>, mut jobs: mpsc::UnboundedReceiver<Job>) {

@@ -15,6 +15,8 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Shader
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -38,7 +40,12 @@ object Notifier {
     private const val TAG = "TgDisco.Notifier"
     private const val LOUD = "messages"
     private const val QUIET = "messages_quiet"
+    private const val CALLS = "calls"
     private const val NOTIFICATION = 3
+    private const val RINGING = 4
+
+    /** Чуть дольше, чем звонит Telegram: если нас вдруг не предупредят о конце. */
+    private const val RING_LIMIT = 95_000L
     private const val ICON = 128
 
     internal const val EXTRA_CHAT = "chat"
@@ -48,6 +55,7 @@ object Notifier {
     internal const val ACTION_REPLY = "app.tgdisco.REPLY"
     internal const val ACTION_READ = "app.tgdisco.READ"
     internal const val ACTION_DISMISS = "app.tgdisco.DISMISS"
+    internal const val ACTION_DECLINE = "app.tgdisco.DECLINE"
 
     private lateinit var app: Context
 
@@ -57,12 +65,28 @@ object Notifier {
     /** Показанное сейчас: после неудачного ответа уведомление возвращается таким, каким было. */
     private val shown = ConcurrentHashMap<String, Notification>()
 
+    /** Кто звонит прямо сейчас. */
+    @Volatile
+    internal var ringing: JSONObject? = null
+        private set
+
     internal fun start(context: Context) {
         app = context.applicationContext
         manager().createNotificationChannels(
             listOf(
                 channel(LOUD, R.string.messages_channel, NotificationManager.IMPORTANCE_HIGH),
                 channel(QUIET, R.string.quiet_channel, NotificationManager.IMPORTANCE_LOW),
+                channel(CALLS, R.string.ring_channel, NotificationManager.IMPORTANCE_HIGH).apply {
+                    val melody = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    setSound(
+                        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), melody,
+                    )
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 900, 900)
+                },
             ),
         )
         nativeInit()
@@ -94,6 +118,19 @@ object Notifier {
     fun hide(chat: Long, topic: Int) {
         shown.remove(tag(chat, topic))
         manager().cancel(tag(chat, topic), NOTIFICATION)
+    }
+
+    /** Входящий звонок; `null` — уже не звонят. */
+    @JvmStatic
+    fun ring(json: String?) {
+        val call = json?.let(::JSONObject)
+        ringing = call
+        if (call == null) {
+            manager().cancel(RINGING)
+        } else {
+            manager().notify(RINGING, ringNotification(call))
+        }
+        RingActivity.refresh()
     }
 
     @JvmStatic
@@ -143,6 +180,10 @@ object Notifier {
     }
 
     internal fun act(intent: Intent, done: () -> Unit) {
+        if (intent.action == ACTION_DECLINE) {
+            CallBridge.control(CallBridge.CONTROL_DECLINE)
+            return done()
+        }
         val chat = intent.getLongExtra(EXTRA_CHAT, 0L)
         val topic = intent.getIntExtra(EXTRA_TOPIC, 0)
         val last = intent.getIntExtra(EXTRA_LAST, 0)
@@ -206,6 +247,44 @@ object Notifier {
         return builder.build()
     }
 
+    private fun ringNotification(call: JSONObject): Notification {
+        val video = call.getBoolean("video")
+        val person = Person.Builder()
+            .setName(call.getString("name"))
+            .setIcon(picture(call)?.let(IconCompat::createWithBitmap))
+            .setImportant(true)
+            .build()
+        val screen = { action: String ->
+            PendingIntent.getActivity(
+                app, RINGING, RingActivity.intent(app, action), PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+        val decline = PendingIntent.getBroadcast(
+            app, RINGING, Intent(app, NotifyReceiver::class.java).setAction(ACTION_DECLINE),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val style = NotificationCompat.CallStyle
+            .forIncomingCall(person, decline, screen(RingActivity.ACTION_ANSWER))
+            .setIsVideo(video)
+        val open = screen(RingActivity.ACTION_SHOW)
+        val notification = NotificationCompat.Builder(app, CALLS)
+            .setSmallIcon(R.drawable.ic_voice)
+            .setColor(app.getColor(R.color.accent))
+            .setContentText(app.getString(if (video) R.string.ring_video else R.string.ring_voice))
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setTimeoutAfter(RING_LIMIT)
+            .setContentIntent(open)
+            .setFullScreenIntent(open, true)
+            .setStyle(style)
+            .build()
+        // Мелодия повторяется, пока не ответят.
+        notification.flags = notification.flags or Notification.FLAG_INSISTENT
+        return notification
+    }
+
     private fun replyAction(chat: Long, topic: Int, last: Int): NotificationCompat.Action {
         val hint = app.getString(R.string.reply)
         return NotificationCompat.Action.Builder(
@@ -254,7 +333,7 @@ object Notifier {
         )
     }
 
-    private fun picture(from: JSONObject): Bitmap? {
+    internal fun picture(from: JSONObject): Bitmap? {
         if (from.isNull("avatar")) return null
         val source = BitmapFactory.decodeFile(from.getString("avatar")) ?: return null
         val round = createBitmap(ICON, ICON)

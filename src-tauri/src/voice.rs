@@ -1,8 +1,9 @@
 //! Голосовой контроллер: связывает звук, WebRTC и сигнализацию Telegram в один разговор.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use parking_lot::Mutex;
@@ -12,8 +13,8 @@ use tgd_calls::{
     FrameSource, PartStatus, SourceGroup, VideoInput,
 };
 use tgd_shared::{
-    AppEvent, MicLevel, Settings, StreamQuality, VideoSources, VideoStream, VoiceParticipant,
-    VoiceState, VoiceStatus,
+    AppEvent, IncomingCall, MicLevel, Settings, StreamQuality, VideoSources, VideoStream,
+    VoiceParticipant, VoiceState, VoiceStatus,
 };
 use tgd_telegram::{CallHandle, CallParticipant, CallSignal, StreamPart, Telegram};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
@@ -21,7 +22,10 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use crate::call_trace;
 use crate::video::VideoHub;
 
+mod direct;
+
 type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
+type Bell = Box<dyn Fn(Option<IncomingCall>) + Send + Sync>;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const RECONNECT_ATTEMPTS: u32 = 6;
@@ -39,6 +43,11 @@ pub struct Voice {
     /// Держится на время долгих операций, чтобы вход и выход не перемешались.
     operation: AsyncMutex<()>,
     live: Mutex<Live>,
+    /// Кто сейчас звонит нам.
+    incoming: Mutex<Option<direct::Incoming>>,
+    calls_allowed: AtomicBool,
+    bell: OnceLock<Bell>,
+    mail: direct::Mail,
     #[cfg(target_os = "android")]
     phone: tokio::sync::watch::Sender<Option<String>>,
 }
@@ -73,8 +82,9 @@ impl Volumes {
 }
 
 struct Session {
+    /// Группа голосового канала, а в личном звонке — собеседник.
     room: i64,
-    call: CallHandle,
+    line: Line,
     ssrc: u32,
     /// Отличает этот вход от прошлых: запоздавшие события их не касаются.
     generation: u64,
@@ -85,6 +95,50 @@ struct Session {
     connected: Option<oneshot::Sender<Result<()>>>,
     presentation_connected: Option<oneshot::Sender<Result<()>>>,
 }
+
+#[derive(Clone)]
+enum Line {
+    Room(CallHandle),
+    Direct(direct::Direct),
+}
+
+impl Line {
+    fn room(&self) -> Option<&CallHandle> {
+        match self {
+            Self::Room(call) => Some(call),
+            Self::Direct(_) => None,
+        }
+    }
+
+    fn direct(&self) -> Option<&direct::Direct> {
+        match self {
+            Self::Room(_) => None,
+            Self::Direct(direct) => Some(direct),
+        }
+    }
+}
+
+impl Live {
+    /// Обновляет список, который видит интерфейс.
+    fn show_people(&mut self) {
+        let Some(session) = &self.session else { return };
+        let mut people: Vec<_> = session.people.values().map(present).collect();
+        people.sort_by_cached_key(|p: &VoiceParticipant| (p.user.name.to_lowercase(), p.user.id));
+        self.state.participants = people;
+    }
+}
+
+/// Вход прервал сам человек: сообщать ему об этом незачем.
+#[derive(Debug)]
+struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("вход отменён")
+    }
+}
+
+impl std::error::Error for Cancelled {}
 
 impl Voice {
     pub fn new(settings: &Settings, emit: Emit) -> Result<Arc<Self>> {
@@ -139,6 +193,7 @@ impl Voice {
             mirror_to_phone(states);
             phone
         };
+        let mail = direct::Mail::new(&owner);
         let voice = Arc::new(Self {
             calls,
             audio,
@@ -153,6 +208,10 @@ impl Voice {
                 },
                 ..Default::default()
             }),
+            incoming: Mutex::default(),
+            calls_allowed: AtomicBool::new(settings.notifications.calls),
+            bell: OnceLock::new(),
+            mail,
             #[cfg(target_os = "android")]
             phone,
         });
@@ -161,10 +220,24 @@ impl Voice {
         let weak = Arc::downgrade(&voice);
         tokio::spawn(async move {
             // Кадры идут строго по порядку, поэтому отправляет их одна задача.
+            let mut blend = direct::Blend::default();
             while let Some((track, samples)) = to_send.recv().await {
                 let Some(voice) = weak.upgrade() else { return };
-                let room = voice.live.lock().session.as_ref().map(|s| s.room);
-                if let Some(room) = room {
+                let room =
+                    voice.live.lock().session.as_ref().map(|s| (s.room, s.line.room().is_some()));
+                let (track, samples) = match (room, track) {
+                    (Some((_, false)), AudioTrack::Microphone) => {
+                        (track, blend.voice(Instant::now(), samples))
+                    }
+                    (Some((_, false)), AudioTrack::System) => {
+                        match blend.stream(Instant::now(), &samples) {
+                            Some(mixed) => (AudioTrack::Microphone, mixed),
+                            None => continue,
+                        }
+                    }
+                    _ => (track, samples),
+                };
+                if let Some((room, _)) = room {
                     // До подключения источник ещё не готов — такие кадры просто теряются.
                     let _ = voice.calls.send_audio(room, track, &samples).await;
                 }
@@ -202,7 +275,11 @@ impl Voice {
     }
 
     pub fn set_telegram(&self, telegram: Option<Arc<Telegram>>) {
+        let gone = telegram.is_none();
         *self.telegram.lock() = telegram;
+        if gone {
+            self.stop_ringing(None);
+        }
     }
 
     fn telegram(&self) -> Result<Arc<Telegram>> {
@@ -259,7 +336,7 @@ impl Voice {
     fn abort_connecting(&self) {
         let mut live = self.live.lock();
         if let Some(waiter) = live.session.as_mut().and_then(|s| s.connected.take()) {
-            let _ = waiter.send(Err(anyhow!("вход отменён")));
+            let _ = waiter.send(Err(Cancelled.into()));
         }
     }
 
@@ -288,7 +365,7 @@ impl Voice {
             live.state.room_id = Some(room);
             live.session = Some(Session {
                 room,
-                call: call.clone(),
+                line: Line::Room(call.clone()),
                 ssrc,
                 generation: next_generation(),
                 capture: Capture::default(),
@@ -328,13 +405,19 @@ impl Voice {
 
     async fn leave_now(&self) {
         let session = self.live.lock().session.take();
+        let mut goodbye = None;
         if let Some(session) = session {
             self.audio.set_in_call(false);
+            self.audio.set_tone(None);
             let _ = self.calls.stop(session.room).await;
-            if let Ok(telegram) = self.telegram()
-                && let Err(error) = telegram.leave_call(&session.call, session.ssrc).await
-            {
-                tracing::debug!("выход из звонка: {error:#}");
+            match (session.line, self.telegram()) {
+                (Line::Direct(direct), _) => goodbye = Some(direct),
+                (Line::Room(call), Ok(telegram)) => {
+                    if let Err(error) = telegram.leave_call(&call, session.ssrc).await {
+                        tracing::debug!("выход из звонка: {error:#}");
+                    }
+                }
+                (Line::Room(_), Err(_)) => {}
             }
         }
         self.video.clear();
@@ -345,6 +428,9 @@ impl Voice {
             live.state = VoiceState { muted, deafened, ..Default::default() };
         }
         self.publish();
+        if let Some(direct) = goodbye {
+            self.say_goodbye(direct).await;
+        }
     }
 
     /// Раз в 15 секунд сверяется с сервером: тот мог забыть нас после смены сети.
@@ -361,8 +447,12 @@ impl Voice {
                 if voice.generation() != Some(generation) {
                     return;
                 }
-                let Some((call, ssrc)) =
-                    voice.live.lock().session.as_ref().map(|s| (s.call.clone(), s.ssrc))
+                let Some((call, ssrc)) = voice
+                    .live
+                    .lock()
+                    .session
+                    .as_ref()
+                    .and_then(|s| Some((s.line.room()?.clone(), s.ssrc)))
                 else {
                     return;
                 };
@@ -458,17 +548,39 @@ impl Voice {
 
     async fn apply_mute(&self) -> Result<()> {
         let (muted, deafened, camera, call) = {
-            let live = self.live.lock();
-            let call = live.session.as_ref().map(|s| (s.room, s.call.clone()));
+            let mut live = self.live.lock();
+            let live = &mut *live;
+            let muted = live.state.muted;
+            if let Some(session) = &mut live.session
+                && session.line.direct().is_some()
+            {
+                // О своём микрофоне в личном звонке сервер нам не сообщает.
+                session.people.values_mut().filter(|p| p.me).for_each(|me| me.muted = muted);
+            }
+            let direct = live.session.as_ref().is_some_and(|s| s.line.direct().is_some());
+            if direct {
+                live.show_people();
+            }
+            let call = live.session.as_ref().map(|s| {
+                (s.room, s.line.room().cloned(), s.capture.system_audio, s.connected.is_some())
+            });
             (live.state.muted, live.state.deafened, live.state.camera, call)
         };
         // Сначала — локально и мгновенно: тишина не должна зависеть от сети.
         self.audio.set_muted(muted);
         self.audio.set_deafened(deafened);
         self.publish();
-        if let Some((room, call)) = call {
-            self.calls.set_muted(room, muted).await?;
-            self.telegram()?.update_self(&call, muted, !camera).await?;
+        match call {
+            Some((room, Some(call), ..)) => {
+                self.calls.set_muted(room, muted).await?;
+                self.telegram()?.update_self(&call, muted, !camera).await?;
+            }
+            // До соединения глушить нечего: микрофон выключат, когда оно появится. А со звуком
+            // стрима дорожка общая — голос из неё уже убрал звуковой движок.
+            Some((user, None, stream_sound, false)) => {
+                self.calls.set_muted(user, muted && !stream_sound).await?;
+            }
+            Some((_, None, _, true)) | None => {}
         }
         Ok(())
     }
@@ -536,12 +648,16 @@ impl Voice {
         system_audio: Option<String>,
     ) -> Result<()> {
         let _guard = self.operation.lock().await;
-        let (room, call, mut capture) = self.capture_context()?;
-        if self.calls.mode(room).await? != ConnectionMode::Rtc {
-            bail!("Стримить пока нельзя: вы здесь только слушатель");
-        }
+        let (room, line, mut capture) = self.capture_context()?;
         if self.live.lock().state.screen {
             bail!("Стрим уже идёт");
+        }
+        let Some(call) = line.room().cloned() else {
+            request_permission("screen", "Без разрешения показать экран нельзя").await?;
+            return self.show_direct(Some(video_input(device, quality)), system_audio, None).await;
+        };
+        if self.calls.mode(room).await? != ConnectionMode::Rtc {
+            bail!("Стримить пока нельзя: вы здесь только слушатель");
         }
         request_permission("screen", "Без разрешения показать экран нельзя").await?;
         capture.screen = Some(video_input(device, quality));
@@ -584,7 +700,13 @@ impl Voice {
 
     async fn stop_screen_now(&self) {
         self.audio.set_system_capture(None);
-        let Ok((room, call, mut capture)) = self.capture_context() else { return };
+        let Ok((room, line, mut capture)) = self.capture_context() else { return };
+        let Some(call) = line.room().cloned() else {
+            if let Err(error) = self.show_direct(None, None, None).await {
+                tracing::warn!("остановка стрима: {error:#}");
+            }
+            return;
+        };
         capture.screen = None;
         capture.system_audio = false;
         let _ = self.calls.stop_presentation(room).await;
@@ -617,9 +739,16 @@ impl Voice {
     }
 
     async fn set_camera_now(&self, device: Option<String>) -> Result<()> {
-        let (room, call, mut capture) = self.capture_context()?;
+        let (room, line, mut capture) = self.capture_context()?;
         let enabled = device.is_some();
-        capture.camera = device.map(|id| video_input(id, StreamQuality::P720F30));
+        let camera = device.map(|id| video_input(id, StreamQuality::P720F30));
+        let Some(call) = line.room().cloned() else {
+            if !enabled && capture.camera.is_none() {
+                return Ok(());
+            }
+            return self.show_direct(None, None, camera).await;
+        };
+        capture.camera = camera;
         self.calls.set_capture(room, &capture).await?;
         let muted = {
             let mut live = self.live.lock();
@@ -636,10 +765,10 @@ impl Voice {
         self.telegram()?.update_self(&call, muted, !enabled).await
     }
 
-    fn capture_context(&self) -> Result<(i64, CallHandle, Capture)> {
+    fn capture_context(&self) -> Result<(i64, Line, Capture)> {
         let live = self.live.lock();
         let session = live.session.as_ref().context("Сначала войдите в голосовой канал")?;
-        Ok((session.room, session.call.clone(), session.capture.clone()))
+        Ok((session.room, session.line.clone(), session.capture.clone()))
     }
 
     /// Начинает или прекращает смотреть чужую камеру или стрим. Пока не смотрим — не качаем.
@@ -661,9 +790,19 @@ impl Voice {
         };
         if !active {
             self.forget_video(&endpoint);
+            if tgd_calls::is_direct(room) {
+                return Ok(());
+            }
             return self.calls.remove_video(room, &endpoint).await;
         }
         let (user, groups) = target.context("Трансляция уже закончилась")?;
+        if tgd_calls::is_direct(room) {
+            // Видео личного звонка приходит и так, просить о нём не нужно.
+            if let Some(session) = &mut self.live.lock().session {
+                session.watching.insert(endpoint, tgd_calls::PEER);
+            }
+            return Ok(());
+        }
         let groups: Vec<_> =
             groups.into_iter().map(|(semantics, ssrcs)| SourceGroup { semantics, ssrcs }).collect();
         let ssrc = self.calls.add_video(room, user, &endpoint, &groups).await?;
@@ -706,7 +845,7 @@ impl Voice {
             EngineEvent::UnknownSpeaker { chat } => {
                 let voice = self.clone();
                 tokio::spawn(async move {
-                    let Ok((room, call, _)) = voice.capture_context() else { return };
+                    let Ok((room, Line::Room(call), _)) = voice.capture_context() else { return };
                     if room != chat {
                         return;
                     }
@@ -736,6 +875,12 @@ impl Voice {
                 tokio::spawn(async move {
                     match control {
                         CallControl::Leave => voice.leave().await,
+                        CallControl::Answer => {
+                            if let Err(error) = voice.answer(None).await {
+                                voice.notice(true, &tgd_telegram::explain(&error));
+                            }
+                        }
+                        CallControl::Decline => voice.decline().await,
                         CallControl::ToggleMute => {
                             let muted = voice.live.lock().state.muted;
                             if let Err(error) = voice.set_muted(!muted).await {
@@ -748,7 +893,7 @@ impl Voice {
             EngineEvent::BroadcastTime { chat } => {
                 let voice = self.clone();
                 tokio::spawn(async move {
-                    let Ok((_, call, _)) = voice.capture_context() else { return };
+                    let Ok((_, Line::Room(call), _)) = voice.capture_context() else { return };
                     let Ok(telegram) = voice.telegram() else { return };
                     let time = telegram.stream_time(&call).await.unwrap_or(0);
                     let _ = voice.calls.send_broadcast_time(chat, time).await;
@@ -757,7 +902,7 @@ impl Voice {
             EngineEvent::BroadcastPart { chat, request } => {
                 let voice = self.clone();
                 tokio::spawn(async move {
-                    let Ok((_, call, _)) = voice.capture_context() else { return };
+                    let Ok((_, Line::Room(call), _)) = voice.capture_context() else { return };
                     let Ok(telegram) = voice.telegram() else { return };
                     let part = telegram
                         .stream_part(
@@ -779,6 +924,10 @@ impl Voice {
                         .await;
                 });
             }
+            EngineEvent::Signal { chat, data } => self.on_signal(chat, data),
+            EngineEvent::PeerMedia { chat, media, active } => {
+                self.on_peer_media(chat, media, active);
+            }
             EngineEvent::Audio(_) | EngineEvent::Video(_) => {}
         }
     }
@@ -789,6 +938,10 @@ impl Voice {
             let mut live = self.live.lock();
             let connected = live.state.status == VoiceStatus::Connected;
             let Some(session) = live.session.as_mut().filter(|s| s.room == chat) else { return };
+            if session.line.direct().is_some() && session.connected.is_none() {
+                drop(live);
+                return self.on_direct_connection(state);
+            }
             let waiter = if presentation {
                 &mut session.presentation_connected
             } else {
@@ -818,6 +971,7 @@ impl Voice {
 
     pub fn on_call_signal(self: &Arc<Self>, signal: CallSignal) {
         match signal {
+            CallSignal::Phone(signal) => self.on_phone(signal),
             CallSignal::Participants { chat, changed } => self.update_people(chat, changed, false),
             CallSignal::Ended { chat } => {
                 if self.live.lock().session.as_ref().is_some_and(|s| s.room == chat) {
@@ -872,10 +1026,7 @@ impl Voice {
             let after = endpoints(session.people.values());
             stopped.extend(before.into_iter().filter(|e| !after.contains(e)));
 
-            let mut participants: Vec<_> = session.people.values().map(present).collect();
-            participants
-                .sort_by_cached_key(|p: &VoiceParticipant| (p.user.name.to_lowercase(), p.user.id));
-            live.state.participants = participants;
+            live.show_people();
         }
         for endpoint in stopped {
             self.forget_video(&endpoint);
@@ -991,7 +1142,7 @@ fn describe_for_phone(state: &VoiceState) -> Option<String> {
             "title": state.channel_name,
             "status": state.status,
             "muted": state.muted,
-            "people": state.participants.len(),
+            "people": if state.direct.is_some() { 0 } else { state.participants.len() },
         })
         .to_string()
     })

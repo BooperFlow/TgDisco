@@ -66,6 +66,12 @@ pub fn NotificationsTab() -> impl IntoView {
                 />
                 {mobile.then(|| view! { <Phone /> })}
             </Show>
+            <Toggle
+                label="Принимать звонки"
+                hint="Когда вас вызывают лично, звонит и это устройство."
+                value=read(|n| n.calls)
+                on_change=move |on| change(&|n| n.calls = on)
+            />
         </div>
         <h3>"Счётчик непрочитанных"</h3>
         <div class="group">

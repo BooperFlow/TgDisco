@@ -83,8 +83,12 @@ export function mediaUrl(key, mime) {
 
 const read = async (file) => ({
   name: file.name || "image.png",
+  mime: file.type,
   data: new Uint8Array(await file.arrayBuffer()),
 });
+
+export const objectUrl = (data, type) => URL.createObjectURL(new Blob([data], { type }));
+export const revokeUrl = (url) => URL.revokeObjectURL(url);
 
 export function pickFile(accept) {
   return new Promise((resolve, reject) => {

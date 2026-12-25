@@ -8,7 +8,7 @@ use jni::objects::{
 };
 use jni::sys::{jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
-use tgd_shared::VideoSources;
+use tgd_shared::{KeyNumbers, PhoneProtocol, PhoneRoute, VideoSources};
 
 use crate::*;
 
@@ -64,6 +64,100 @@ impl CallEngine {
         REPORTER.set(Reporter::new(handler)).map_err(|_| anyhow!("движок звонков уже создан"))?;
         Ok(Self(()))
     }
+
+    // ---------------------------------------------------------------- личные звонки
+
+    pub async fn protocol() -> Result<PhoneProtocol> {
+        let json = blocking(|env, bridge| {
+            let value =
+                env.call_static_method(bridge, "protocol", "()Ljava/lang/String;", &[])?.l()?;
+            string(env, value)
+        })
+        .await?;
+        Ok(serde_json::from_str(&json)?)
+    }
+
+    /// Готовит личный звонок. Звонящему возвращает отпечаток его половины ключа, а тому, кому
+    /// звонят, — саму половину; `key_hash` — присланный звонящим отпечаток.
+    pub async fn create_direct(
+        &self,
+        user: i64,
+        numbers: KeyNumbers,
+        key_hash: Option<&[u8]>,
+    ) -> Result<Vec<u8>> {
+        let key_hash = key_hash.map(<[u8]>::to_vec);
+        blocking(move |env, bridge| {
+            let p = env.byte_array_from_slice(&numbers.p)?;
+            let random = env.byte_array_from_slice(&numbers.random)?;
+            let hash = match key_hash {
+                Some(hash) => JObject::from(env.byte_array_from_slice(&hash)?),
+                None => JObject::null(),
+            };
+            let args = [
+                user.into(),
+                JValue::Int(numbers.g),
+                (&p).into(),
+                (&random).into(),
+                (&hash).into(),
+            ];
+            let answer = env.call_static_method(bridge, "createDirect", "(JI[B[B[B)[B", &args)?;
+            env.convert_byte_array(JByteArray::from(answer.l()?))
+        })
+        .await
+    }
+
+    /// Складывает ключ из половин. Возвращает свою половину и отпечаток готового ключа; если
+    /// чужая половина или отпечаток не те, что обещаны, — ошибка.
+    pub async fn exchange(
+        &self,
+        user: i64,
+        key: &[u8],
+        fingerprint: i64,
+    ) -> Result<(Vec<u8>, i64)> {
+        let key = key.to_vec();
+        let answer = blocking(move |env, bridge| {
+            let key = env.byte_array_from_slice(&key)?;
+            let args = [user.into(), (&key).into(), fingerprint.into()];
+            let answer = env.call_static_method(bridge, "exchange", "(J[BJ)[B", &args)?;
+            env.convert_byte_array(JByteArray::from(answer.l()?))
+        })
+        .await?;
+        // Первые восемь байт — отпечаток, дальше половина ключа.
+        let (fingerprint, key) = answer.split_first_chunk().context("короткий ответ")?;
+        Ok((key.to_vec(), i64::from_be_bytes(*fingerprint)))
+    }
+
+    pub async fn connect_direct(&self, user: i64, route: &PhoneRoute) -> Result<()> {
+        let route = serde_json::to_string(route)?;
+        blocking(move |env, bridge| {
+            let route = env.new_string(route)?;
+            let args = [user.into(), (&route).into()];
+            env.call_static_method(bridge, "connectDirect", "(JLjava/lang/String;)V", &args)?.v()
+        })
+        .await
+    }
+
+    pub async fn signal(&self, user: i64, data: &[u8]) -> Result<()> {
+        let data = data.to_vec();
+        blocking(move |env, bridge| {
+            let data = env.byte_array_from_slice(&data)?;
+            env.call_static_method(bridge, "signal", "(J[B)V", &[user.into(), (&data).into()])?.v()
+        })
+        .await
+    }
+
+    /// Четыре эмодзи, по которым собеседники сверяют ключ.
+    pub async fn emojis(&self, user: i64) -> Result<String> {
+        blocking(move |env, bridge| {
+            let value = env
+                .call_static_method(bridge, "emojis", "(J)Ljava/lang/String;", &[user.into()])?
+                .l()?;
+            string(env, value)
+        })
+        .await
+    }
+
+    // ---------------------------------------------------------------- голосовые каналы
 
     pub async fn create(&self, chat: i64) -> Result<String> {
         blocking(move |env, bridge| {
@@ -552,6 +646,37 @@ extern "system" fn Java_app_tgdisco_CallBridge_nativeControl(
 ) {
     emit(EngineEvent::Control(match action {
         0 => CallControl::ToggleMute,
+        2 => CallControl::Answer,
+        3 => CallControl::Decline,
         _ => CallControl::Leave,
     }));
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_app_tgdisco_CallBridge_nativeSignal(
+    env: JNIEnv,
+    _bridge: JClass,
+    chat: jlong,
+    data: JByteArray,
+) {
+    match env.convert_byte_array(&data) {
+        Ok(data) => emit(EngineEvent::Signal { chat, data }),
+        Err(error) => tracing::warn!("данные звонка из Java: {error}"),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_app_tgdisco_CallBridge_nativePeerMedia(
+    _env: JNIEnv,
+    _bridge: JClass,
+    chat: jlong,
+    media: jint,
+    active: jboolean,
+) {
+    let media = match media {
+        0 => PeerMedia::Microphone,
+        1 => PeerMedia::Camera,
+        _ => PeerMedia::Screen,
+    };
+    emit(EngineEvent::PeerMedia { chat, media, active: active != 0 });
 }

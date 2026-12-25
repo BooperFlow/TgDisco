@@ -115,6 +115,7 @@ class CallService : Service() {
         val title = call?.optString("title").orEmpty().ifEmpty { getString(R.string.app_name) }
         val muted = call?.optBoolean("muted") == true
         val text = when (call?.optString("status")) {
+            "calling" -> getString(R.string.calling)
             "connecting" -> getString(R.string.connecting)
             "reconnecting" -> getString(R.string.reconnecting)
             else -> listOfNotNull(
@@ -201,7 +202,11 @@ class CallService : Service() {
 
         private fun refreshActivity() {
             MainActivity.current?.get()?.onCall(state != null, camera || projecting)
+            RingActivity.refresh()
         }
+
+        /** Идущий разговор; спрашивать только из главного потока. */
+        fun current(): JSONObject? = state
 
         fun setCamera(active: Boolean) {
             mainThread.post {

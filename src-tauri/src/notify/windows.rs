@@ -7,19 +7,24 @@ use anyhow::Result;
 use parking_lot::Mutex;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
-use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-use windows::core::HSTRING;
+use windows::UI::Notifications::{
+    ToastActivatedEventArgs, ToastNotification, ToastNotificationManager,
+};
+use windows::core::{HSTRING, Interface};
 
-use super::{Card, Place};
+use super::{Card, Place, Ring};
 use crate::core::Core;
 
 /// Под этим именем установщик записывает ярлык; по нему Windows узнаёт приложение.
 const APP: &str = "app.tgdisco";
 const GROUP: &str = "messages";
+const CALLS: &str = "calls";
 
 static CORE: OnceLock<Weak<Core>> = OnceLock::new();
 /// Уведомление живёт, пока жив объект: иначе нажатие на него до нас не дойдёт.
 static SHOWN: Mutex<Option<HashMap<Place, ToastNotification>>> = Mutex::new(None);
+
+static RINGING: Mutex<Option<ToastNotification>> = Mutex::new(None);
 
 pub fn start(core: &Arc<Core>) {
     let _ = CORE.set(Arc::downgrade(core));
@@ -87,6 +92,66 @@ pub async fn show(card: &Card, alert: bool) -> Result<()> {
     Ok(())
 }
 
+/// Мелодию играет само приложение, поэтому уведомление беззвучное.
+fn describe_ring(ring: &Ring) -> String {
+    let picture = ring.avatar.as_ref().map(|path| {
+        let path = escape(&path.to_string_lossy());
+        format!(r#"<image placement="appLogoOverride" hint-crop="circle" src="{path}"/>"#)
+    });
+    format!(
+        concat!(
+            r#"<toast scenario="incomingCall" launch="open">"#,
+            r#"<visual><binding template="ToastGeneric">"#,
+            "<text>{}</text><text>{}</text>{}</binding></visual><actions>",
+            r#"<action content="Ответить" arguments="answer"/>"#,
+            r#"<action content="Отклонить" arguments="decline"/>"#,
+            r#"</actions><audio silent="true"/></toast>"#
+        ),
+        escape(&ring.name),
+        ring.body(),
+        picture.unwrap_or_default(),
+    )
+}
+
+fn post_ring(ring: &Ring) -> windows::core::Result<ToastNotification> {
+    let document = XmlDocument::new()?;
+    document.LoadXml(&HSTRING::from(describe_ring(ring)))?;
+    let toast = ToastNotification::CreateToastNotification(&document)?;
+    toast.SetTag(&HSTRING::from(CALLS))?;
+    toast.SetGroup(&HSTRING::from(CALLS))?;
+    toast.Activated(&TypedEventHandler::new(
+        move |_, event: windows::core::Ref<'_, windows::core::IInspectable>| {
+            let event = event.ok()?.cast::<ToastActivatedEventArgs>()?;
+            let button = event.Arguments()?.to_string();
+            if let Some(core) = CORE.get().and_then(Weak::upgrade) {
+                if button != "decline" {
+                    focus(&core);
+                }
+                if button != "open" {
+                    super::pressed(&core, button == "answer");
+                }
+            }
+            Ok(())
+        },
+    ))?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP))?.Show(&toast)?;
+    Ok(toast)
+}
+
+pub async fn ring(ring: Option<&Ring>) -> Result<()> {
+    if let Some(ring) = ring {
+        let toast = post_ring(ring)?;
+        *RINGING.lock() = Some(toast);
+    } else if RINGING.lock().take().is_some() {
+        ToastNotificationManager::History()?.RemoveGroupedTagWithId(
+            &HSTRING::from(CALLS),
+            &HSTRING::from(CALLS),
+            &HSTRING::from(APP),
+        )?;
+    }
+    Ok(())
+}
+
 pub async fn hide(place: Place) -> Result<()> {
     let known = SHOWN.lock().as_mut().and_then(|shown| shown.remove(&place));
     if known.is_some() {
@@ -141,5 +206,10 @@ mod tests {
         assert_eq!(texts.Item(0).unwrap().InnerText().unwrap(), "</text>");
         let sounds = document.GetElementsByTagName(&HSTRING::from("audio")).unwrap();
         assert_eq!(sounds.Length().unwrap(), 1, "звук только наш");
+
+        let ring = Ring { user: 5, name: "</text>&".into(), video: false, avatar: None };
+        document.LoadXml(&HSTRING::from(describe_ring(&ring))).unwrap();
+        let buttons = document.GetElementsByTagName(&HSTRING::from("action")).unwrap();
+        assert_eq!(buttons.Length().unwrap(), 2);
     }
 }

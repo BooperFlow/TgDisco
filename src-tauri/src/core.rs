@@ -64,6 +64,12 @@ impl Core {
             attempts: AtomicU32::new(0),
         });
         core.notifier.start(&core);
+        let ringer = Arc::downgrade(&core);
+        core.voice.set_bell(move |call| {
+            if let Some(core) = ringer.upgrade() {
+                core.notifier.ring(call);
+            }
+        });
         Ok(core)
     }
 
@@ -319,6 +325,7 @@ impl Core {
         }
         if new.notifications != old.notifications {
             self.notifier.settings_changed();
+            self.voice.allow_calls(new.notifications.calls);
         }
         if new.storage != old.storage {
             self.sweep_storage().await;

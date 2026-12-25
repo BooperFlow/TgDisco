@@ -1,5 +1,6 @@
 mod account;
 mod api;
+mod calls;
 mod channels;
 mod chat;
 mod dialogs;
@@ -10,6 +11,7 @@ mod look;
 mod media;
 mod menus;
 mod notifications;
+mod outgoing;
 mod overlay;
 mod people;
 mod player;
@@ -59,6 +61,7 @@ fn Root() -> impl IntoView {
                 <channels::Sidebar />
                 <chat::Main />
             </main>
+            <calls::Incoming />
         </Show>
         <dialogs::Dialogs />
         <menus::ContextMenu />

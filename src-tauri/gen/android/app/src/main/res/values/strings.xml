@@ -25,6 +25,14 @@
     <string name="save_failed">Не получилось сохранить видео</string>
     <string name="mute">Выключить микрофон</string>
     <string name="unmute">Включить микрофон</string>
+    <string name="ring_channel">Входящие звонки</string>
+    <string name="ring_voice">Звонит вам</string>
+    <string name="ring_video">Звонит вам с видео</string>
+    <string name="answer">Ответить</string>
+    <string name="decline">Отклонить</string>
+    <string name="hang_up">Завершить</string>
+    <string name="talking">Идёт разговор</string>
+    <string name="calling">Вызов…</string>
     <string name="connecting">Подключение…</string>
     <string name="reconnecting">Связь пропала, подключаемся заново…</string>
     <string name="microphone_off">Микрофон выключен</string>

@@ -10,6 +10,7 @@ use tgd_shared::{VideoSources, VoiceParticipant, VoiceStatus};
 use wasm_bindgen::JsCast;
 
 use crate::api;
+use crate::calls::{Controls, status as status_text};
 use crate::chat::{BackButton, PluginPanels};
 use crate::sound::PersonVolume;
 use crate::state::{App, Dialog, Target, app};
@@ -91,11 +92,21 @@ pub fn Stage() -> impl IntoView {
     let focused = RwSignal::new(None::<String>);
     let tiles = Memo::new(move |_| tiles(app));
     let status = Memo::new(move |_| app.voice.with(|v| v.status));
+    let direct = Memo::new(move |_| app.voice.with(|v| v.direct.is_some()));
+    let emojis = Memo::new(move |_| {
+        app.voice.with(|v| v.direct.as_ref().map(|d| d.emojis.clone())).filter(|e| !e.is_empty())
+    });
     view! {
         <header class="main-title">
             <BackButton />
-            <Glyph icon=Icon::Speaker />
+            {move || view! { <Glyph icon=if direct.get() { Icon::Call } else { Icon::Speaker } /> }}
             <strong>{move || app.voice.with(|v| v.channel_name.clone())}</strong>
+            {move || emojis.get().map(|emojis| view! {
+                <span
+                    class="call-key"
+                    title="Если у собеседника те же четыре эмодзи, разговор никто не подслушивает"
+                >{emojis}</span>
+            })}
             <span class="spacer"></span>
             <PluginPanels />
         </header>
@@ -103,8 +114,11 @@ pub fn Stage() -> impl IntoView {
             // Увеличенная трансляция могла закончиться.
             focused.get().is_some_and(|key| tiles.with(|t| t.iter().any(|t| t.key() == key)))
         }>
-            <Show when=move || status.get() == VoiceStatus::Connecting>
-                <div class="empty"><div class="spinner"></div>"Подключаемся к голосовому каналу"</div>
+            <Show when=move || matches!(status.get(), VoiceStatus::Calling | VoiceStatus::Connecting)>
+                <div class="empty"><div class="spinner"></div>{move || match direct.get() {
+                    true => app.voice.with(status_text),
+                    false => "Подключаемся к голосовому каналу",
+                }}</div>
             </Show>
             <Show when=move || app.voice.with(|v| v.muted_by_admin)>
                 <p class="stage-note">"Администратор пока не дал вам слово: вы только слушаете."</p>
@@ -115,6 +129,7 @@ pub fn Stage() -> impl IntoView {
                 </For>
             </div>
         </div>
+        <Controls />
     }
 }
 

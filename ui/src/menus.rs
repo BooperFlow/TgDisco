@@ -4,9 +4,10 @@ use leptos::prelude::*;
 use serde_json::json;
 use tgd_shared::User;
 
+use crate::calls::SERVICE;
 use crate::rail;
 use crate::sound::PersonVolume;
-use crate::state::{Action, App, Dialog, Menu, OpenChat, Target, app};
+use crate::state::{Action, App, Channel, Dialog, Menu, OpenChat, Target, app};
 use crate::widgets::{Glyph, Icon};
 
 pub const MUTE_CHOICES: [(&str, Option<i32>); 3] =
@@ -22,6 +23,7 @@ pub fn ContextMenu() -> impl IntoView {
                 Target::Server(id) => view! { <ServerItems id /> }.into_any(),
                 Target::Folder(id) => view! { <FolderItems id /> }.into_any(),
                 Target::Direct(id) => view! { <DirectItems id /> }.into_any(),
+                Target::Channel(channel) => view! { <ChannelItems channel /> }.into_any(),
                 Target::Person { user, group } => view! { <PersonItems user group /> }.into_any(),
             };
             // Меню у нижнего края раскрывается вверх, у правого — влево.
@@ -159,9 +161,49 @@ fn DirectItems(id: i64) -> impl IntoView {
     let direct = app.overview.with_untracked(|o| o.directs.iter().find(|d| d.id == id).cloned());
     direct.map(|direct| view! {
         <MenuItem icon=Icon::User label="Профиль" on_press=move || app.dialog.set(Some(Dialog::Profile(id))) />
+        {can_call(app, &direct.user).then(|| view! { <CallItems user=id /> })}
         <MuteItems chat=id topic=None muted=direct.muted />
         <ArchiveItem chat=id archived=direct.archived />
     })
+}
+
+#[component]
+fn ChannelItems(channel: Channel) -> impl IntoView {
+    let app = app();
+    let Channel { server_id, topic_id, voice, muted, .. } = channel;
+    let owned = app
+        .overview
+        .with_untracked(|o| o.servers.iter().any(|s| s.id == server_id && s.can_manage));
+    let entered = move || {
+        let found = app.channels.with_untracked(|c| {
+            c.iter().flat_map(|c| &c.voice).find(|c| c.topic_id == topic_id).cloned()
+        });
+        if let Some(channel) = found {
+            app.join(&channel);
+        }
+    };
+    view! {
+        {voice.then(|| view! { <MenuItem icon=Icon::Speaker label="Зайти" on_press=entered /> })}
+        {(!voice).then(|| view! { <MuteItems chat=server_id topic=topic_id muted /> })}
+        {owned.then(|| view! {
+            <MenuItem icon=Icon::Edit label="Переименовать" on_press=move || {
+                app.dialog.set(Some(Dialog::RenameChannel(channel.clone())));
+            } />
+        })}
+    }
+}
+
+#[component]
+fn CallItems(user: i64) -> impl IntoView {
+    let app = app();
+    view! {
+        <MenuItem icon=Icon::Call label="Позвонить" on_press=move || crate::calls::call(app, user, false) />
+        <MenuItem icon=Icon::Camera label="Позвонить с видео" on_press=move || crate::calls::call(app, user, true) />
+    }
+}
+
+fn can_call(app: App, user: &User) -> bool {
+    !user.bot && user.id != SERVICE && app.me().is_none_or(|me| me.id != user.id)
 }
 
 #[component]
@@ -173,6 +215,7 @@ fn PersonItems(user: User, group: Option<i64>) -> impl IntoView {
     let owned = group.filter(|group| {
         app.overview.with_untracked(|o| o.servers.iter().any(|s| s.id == *group && s.can_manage))
     });
+    let callable = can_call(app, &user);
     // Громкость нужна чаще всего остального, поэтому она первая.
     let heard = app.voice.with_untracked(|v| {
         let person = v.participants.iter().find(|p| p.user.id == id && !p.me);
@@ -187,14 +230,9 @@ fn PersonItems(user: User, group: Option<i64>) -> impl IntoView {
         })}
         <MenuItem icon=Icon::User label="Профиль" on_press=move || app.dialog.set(Some(Dialog::Profile(id))) />
         {(!me).then(|| view! {
-            <MenuItem icon=Icon::Chat label="Написать" on_press=move || app.write_to(OpenChat {
-                chat_id: id,
-                topic_id: None,
-                title: title.clone(),
-                direct: true,
-                closed: false,
-            }) />
+            <MenuItem icon=Icon::Chat label="Написать" on_press=move || app.write_to(OpenChat::person(id, title.clone())) />
         })}
+        {callable.then(|| view! { <CallItems user=id /> })}
         {owned.filter(|_| !me).map(|group| {
             let (kicked, banned) = (user.clone(), user.clone());
             view! {

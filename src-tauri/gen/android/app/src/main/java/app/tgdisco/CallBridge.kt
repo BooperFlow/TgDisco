@@ -21,6 +21,7 @@ import io.github.pytgcalls.media.MediaDescription
 import io.github.pytgcalls.media.MediaSource
 import io.github.pytgcalls.media.StreamDevice
 import io.github.pytgcalls.media.StreamMode
+import io.github.pytgcalls.media.StreamStatus
 import io.github.pytgcalls.media.VideoDescription
 import io.github.pytgcalls.models.Codec
 import io.github.pytgcalls.models.Frame
@@ -28,8 +29,11 @@ import io.github.pytgcalls.models.FrameData
 import io.github.pytgcalls.models.MediaSegmentPartStatus
 import io.github.pytgcalls.models.MediaSegmentQuality
 import io.github.pytgcalls.models.SsrcGroup
+import io.github.pytgcalls.p2p.DhConfig
+import io.github.pytgcalls.p2p.RTCServer
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.ContextUtils
@@ -44,6 +48,15 @@ object CallBridge {
 
     const val CONTROL_TOGGLE_MUTE = 0
     const val CONTROL_LEAVE = 1
+    const val CONTROL_ANSWER = 2
+    const val CONTROL_DECLINE = 3
+
+    private const val MEDIA_MICROPHONE = 0
+    private const val MEDIA_CAMERA = 1
+    private const val MEDIA_SCREEN = 2
+
+    /** Под этим номером Rust ждёт собеседника личного звонка; настоящие там случайны. */
+    private const val PEER = 1L
 
     private const val SOURCE_REMOTE = 0
     private const val SOURCE_OWN_CAMERA = 1
@@ -75,7 +88,19 @@ object CallBridge {
             }
             nativeConnection(chat, info.kind == ConnectionKind.PRESENTATION, state)
         }
-        calls.onFrames { _, mode, device, frames -> deliver(mode, device, frames) }
+        calls.onFrames { chat, mode, device, frames -> deliver(chat, mode, device, frames) }
+        calls.onSignalingData { chat, data -> nativeSignal(chat, data) }
+        calls.onRemoteSourceChange { chat, source ->
+            val media = when (source.device) {
+                StreamDevice.MICROPHONE -> MEDIA_MICROPHONE
+                StreamDevice.CAMERA -> MEDIA_CAMERA
+                StreamDevice.SCREEN -> MEDIA_SCREEN
+                else -> null
+            }
+            if (media != null && isDirect(chat)) {
+                nativePeerMedia(chat, media, source.state == StreamStatus.ACTIVE)
+            }
+        }
         calls.onStreamEnd { chat, _, device ->
             if (device == StreamDevice.CAMERA) nativeCaptureEnded(chat, false)
         }
@@ -94,13 +119,17 @@ object CallBridge {
         }
     }
 
-    private fun deliver(mode: StreamMode, device: StreamDevice, frames: List<Frame>) {
+    /** У людей номера положительные, у групп отрицательные. */
+    private fun isDirect(chat: Long) = chat > 0
+
+    private fun deliver(chat: Long, mode: StreamMode, device: StreamDevice, frames: List<Frame>) {
         val remote = mode == StreamMode.PLAYBACK
+        val number = { ssrc: Long -> if (isDirect(chat)) PEER else ssrc }
         if (device == StreamDevice.MICROPHONE || device == StreamDevice.SPEAKER) {
             if (remote) {
                 val sound = frames.filter { it.frame_data.codec == Codec.PCM }
                 nativeAudio(
-                    LongArray(sound.size) { sound[it].ssrc },
+                    LongArray(sound.size) { number(sound[it].ssrc) },
                     Array(sound.size) { sound[it].data },
                 )
             }
@@ -121,9 +150,71 @@ object CallBridge {
                 VideoRotation.VIDEO_ROTATION_270 -> 270
                 else -> 0
             }
-            nativeVideo(source, frame.ssrc, info.width, info.height, rotation, frame.data)
+            nativeVideo(
+                source, number(frame.ssrc), info.width, info.height, rotation, frame.data,
+            )
         }
     }
+
+    // ------------------------------------------------------------------ личный звонок
+
+    @JvmStatic
+    fun protocol(): String {
+        val ours = NTgCalls.getProtocol()
+        return JSONObject()
+            .put("min_layer", ours.min_layer)
+            .put("max_layer", ours.max_layer)
+            .put("udp_p2p", ours.udp_p2p)
+            .put("udp_reflector", ours.udp_reflector)
+            .put("versions", JSONArray(ours.library_versions))
+            .toString()
+    }
+
+    @JvmStatic
+    fun createDirect(
+        user: Long, g: Int, p: ByteArray, random: ByteArray, keyHash: ByteArray?,
+    ): ByteArray {
+        engine.createP2pCall(user)
+        return engine.initExchange(user, DhConfig(g, p, random), keyHash)
+    }
+
+    /** Отпечаток ключа (восемь байт) и следом своя половина. */
+    @JvmStatic
+    fun exchange(user: Long, key: ByteArray, fingerprint: Long): ByteArray {
+        val ready = engine.exchangeKeys(user, key, fingerprint)
+        return ByteBuffer.allocate(Long.SIZE_BYTES + ready.g_a_or_b.size)
+            .putLong(ready.key_fingerprint)
+            .put(ready.g_a_or_b)
+            .array()
+    }
+
+    @JvmStatic
+    fun connectDirect(user: Long, route: String) {
+        val json = JSONObject(route)
+        val servers = json.getJSONArray("servers").objects().map { server ->
+            val tag = server.optJSONArray("peer_tag")
+            RTCServer(
+                server.getLong("id"), server.getString("ipv4"), server.getString("ipv6"),
+                server.getInt("port"), server.text("username"), server.text("password"),
+                server.getBoolean("turn"), server.getBoolean("stun"), server.getBoolean("tcp"),
+                tag?.let { ByteArray(it.length()) { index -> it.getInt(index).toByte() } },
+            )
+        }
+        val versions = json.getJSONArray("versions")
+        engine.connectP2p(
+            user, servers, List(versions.length()) { versions.getString(it) },
+            json.getBoolean("direct"), json.text("parameters"),
+        )
+    }
+
+    private fun JSONObject.text(name: String): String? =
+        if (isNull(name)) null else getString(name)
+
+    @JvmStatic
+    fun signal(user: Long, data: ByteArray) = engine.sendSignalingData(user, data)
+
+    @JvmStatic
+    fun emojis(user: Long): String = engine.getEmojisFingerprint(user)
 
     // ------------------------------------------------------------------ звонок
 
@@ -396,6 +487,12 @@ object CallBridge {
 
     @JvmStatic
     private external fun nativeControl(action: Int)
+
+    @JvmStatic
+    private external fun nativeSignal(chat: Long, data: ByteArray)
+
+    @JvmStatic
+    private external fun nativePeerMedia(chat: Long, media: Int, active: Boolean)
 }
 
 internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }

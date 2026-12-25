@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tgd_shared::{Overview, Settings, User};
+use tgd_shared::{Overview, Seen, Settings, User};
 use tgd_telegram::ApiCredentials;
 
 pub struct Store {
@@ -83,8 +83,12 @@ impl Store {
         let mut overview = overview.clone();
         // Это верно считаные минуты, а показанное завтра обмануло бы.
         overview.servers.iter_mut().for_each(|server| server.call_active = false);
-        overview.directs.iter_mut().for_each(|direct| direct.user.online = false);
-        let me = User { online: false, ..me.clone() };
+        for direct in &mut overview.directs {
+            if direct.user.online() {
+                direct.user.seen = Seen::Recently;
+            }
+        }
+        let me = User { seen: Seen::Hidden, ..me.clone() };
         let data = serde_json::to_vec(&KnownChats { owner: me.id, me: Some(me), overview })?;
         // Список перечитывают часто, а меняется он не всегда: память телефона бережём.
         if std::fs::read(self.chats_path()).is_ok_and(|old| old == data) {
@@ -156,7 +160,7 @@ mod tests {
             id: 1,
             name: "Аня".into(),
             username: None,
-            online: true,
+            seen: Seen::Online,
             bot: false,
             avatar: None,
         };
@@ -167,7 +171,7 @@ mod tests {
         assert_eq!((known.servers[0].unread, known.servers[0].call_active), (4, false));
         assert_eq!(store.chats(2), None, "другому аккаунту список не показываем");
         let (owner, _) = store.last_time().unwrap();
-        assert_eq!((owner.id, owner.online), (1, false));
+        assert_eq!((owner.id, owner.online()), (1, false));
         // Прежние версии не записывали, кто владелец: тогда ждём ответа Telegram.
         let old = r#"{"owner":1,"overview":{"servers":[],"directs":[]}}"#;
         std::fs::write(folder.join("chats.json"), old).unwrap();

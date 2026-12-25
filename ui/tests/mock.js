@@ -1,13 +1,14 @@
 // Поддельный бэкенд: позволяет смотреть интерфейс в обычном браузере, без Telegram и Tauri.
 (() => {
-  const user = (id, name, more = {}) => ({ id, name, username: null, online: false, bot: false, avatar: null, ...more });
-  const me = user(1, "Аня Морозова", { username: "anya", online: true });
+  const online = { k: "online" };
+  const user = (id, name, more = {}) => ({ id, name, username: null, seen: { k: "recently" }, bot: false, avatar: null, ...more });
+  const me = user(1, "Аня Морозова", { username: "anya", seen: online });
   const people = [
     me,
-    user(2, "Костя", { online: true, username: "kostya" }),
-    user(3, "Лена Ветрова", { online: true }),
+    user(2, "Костя", { seen: online, username: "kostya" }),
+    user(3, "Лена Ветрова", { seen: online }),
     user(4, "Марат"),
-    user(5, "Музбот", { bot: true, online: true }),
+    user(5, "Музбот", { bot: true, seen: online }),
   ];
   const now = Math.floor(Date.now() / 1000);
   let lastId = 100;
@@ -78,7 +79,7 @@
         { scope: "channels", enabled: false, preview: true, sound: true, exceptions: [] },
       ],
     },
-    voice: { status: "idle", server_id: null, topic_id: null, room_id: null, channel_name: "", muted: false, deafened: false, muted_by_admin: false, camera: false, screen: false, participants: [] },
+    voice: { status: "idle", server_id: null, topic_id: null, room_id: null, channel_name: "", muted: false, deafened: false, muted_by_admin: false, camera: false, screen: false, participants: [], direct: null },
     plugins: [
       { manifest: manifest("dice", "Кубики", { main: "main.js", description: "Команда /roll бросает кубики" }), enabled: true, needs_approval: false, style: null },
       { manifest: manifest("airtime", "Эфирное время", { main: "main.js", panel: true, permissions: ["voice.read"], description: "Кто сколько говорит" }), enabled: true, needs_approval: false, style: null },
@@ -94,6 +95,13 @@
     void emit("player", player);
   };
   const setVoice = (change) => emit("voice", structuredClone(Object.assign(state.voice, change)));
+
+  const person = (user, more = {}) => ({ user, me: user.id === 1, muted: false, camera: null, screen: null, ...more });
+  const talk = (id, status, direct = {}) => {
+    const user = people.find((one) => one.id === id);
+    setVoice({ status, channel_name: user.name, participants: [person(me), person(user)], direct: { user, ringing: false, emojis: "", ...direct } });
+  };
+  const ring = (call) => emit("incoming_call", (state.ringing = call));
 
   const frame = (key, after, maxWidth) => {
     const [w, h] = [320, 180];
@@ -160,8 +168,8 @@
       return 40;
     },
     channels: ({ serverId }) => ({
-      text: [["общий", 1, 0], ["клипы", 7, 4], ["правила", 9, 0], ...(state.fresh && state.fresh.lists++ > 0 ? [[state.fresh.name, 40, 0]] : [])].map(([name, topic_id, unread]) => ({ server_id: serverId, topic_id, name, unread, mentions: 0, closed: name === "правила" })),
-      voice: [["Общий", null, -1001], ["Музыка", 20, -1005], ["АФК", 21, null]].map(([name, topic_id, room_id]) => ({ server_id: serverId, topic_id, name, room_id, active: false, participants: [] })),
+      text: [["общий", 1, 0], ["клипы", 7, 4], ["правила", 9, 0], ...(state.fresh && state.fresh.lists++ > 0 ? [[state.fresh.name, 40, 0]] : [])].map(([name, topic_id, unread]) => ({ server_id: serverId, topic_id, name: state.renamed?.[topic_id] ?? name, unread, mentions: 0, closed: name === "правила" })),
+      voice: [["Общий", null, -1001], ["Музыка", 20, -1005], ["АФК", 21, null]].map(([name, topic_id, room_id]) => ({ server_id: serverId, topic_id, name: state.renamed?.[topic_id] ?? name, room_id, active: false, participants: [] })),
     }),
     voice_presence: ({ rooms }) => rooms.map((room_id) => ({ room_id, active: room_id === -1005, users: room_id === -1005 ? [people[3], people[4]] : [] })),
     members: () => people,
@@ -170,14 +178,30 @@
     media: ({ key }) => key === "voice" ? tone() : key === "tgs" || key.startsWith("emoji:") ? lottie() : key === "broken-tgs" ? new Uint8Array([1, 2, 3]) : new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><rect width="640" height="360" fill="#35606b"/><circle cx="480" cy="110" r="46" fill="#ffd27a"/><path d="M0 360L200 150 330 280 430 200 640 360z" fill="#17343c"/></svg>`),
     join_voice: ({ serverId, topicId, name }) => {
       setVoice({ status: "connecting", server_id: serverId, topic_id: topicId, room_id: -1001, channel_name: name });
-      const person = (user, more = {}) => ({ user, me: user.id === 1, muted: false, camera: null, screen: null, ...more });
       setVoice({
         status: "connected",
         participants: [person(me), person(people[1], { screen: { endpoint: "kostya-screen", paused: false } }), person(people[2], { camera: { endpoint: "lena-camera", paused: false } }), person(people[3], { muted: true })],
       });
       emit("speaking", [2]);
     },
-    leave_voice: () => setVoice({ status: "idle", server_id: null, topic_id: null, participants: [] }),
+    leave_voice: () => setVoice({ status: "idle", server_id: null, topic_id: null, channel_name: "", participants: [], direct: null, camera: false, screen: false }),
+    start_call: ({ userId }) => talk(userId, "calling"),
+    answer_call: () => {
+      const { user } = state.ringing;
+      ring(null);
+      talk(user.id, "connected", { emojis: "🐢🎺🍋🚀" });
+    },
+    decline_call: () => ring(null),
+    incoming_call: () => state.ringing ?? null,
+    refresh_seen: ({ userId }) => (userId === 4 ? { k: "at", v: now - 300 } : { k: "online" }),
+    rename_channel: ({ name, topicId }) => {
+      state.renamed = { ...state.renamed, [topicId]: name };
+      emit("channels_changed", { server_id: -1001 });
+    },
+    send_file: ({ headers }) => {
+      const text = (key) => decodeURIComponent(headers[key]);
+      return message(me, text("x-caption"), 0, { chat_id: Number(text("x-chat")), topic_id: headers["x-topic"] ? Number(text("x-topic")) : null, attachment: { kind: "photo", name: text("x-name"), mime: "image/svg+xml", size: 9000, width: 640, height: 360, key: "photo" } });
+    },
     set_muted: ({ muted }) => setVoice({ muted }),
     set_deafened: ({ deafened }) => setVoice({ deafened, muted: deafened }),
     video_sources: () => ({ screens: [{ id: "s", name: "Экран 1 — 2560×1440" }, { id: "w", name: "Окно: Minecraft" }], cameras: [{ id: "c", name: "Веб-камера" }] }),
@@ -236,7 +260,9 @@
   window.__TAURI__ = {
     core: {
       convertFileSrc: () => "/plugin/",
-      invoke: async (name, args) => {
+      // Файлы идут телом запроса, а сведения о них — заголовками.
+      invoke: async (name, data, options) => {
+        const args = options?.headers ? { headers: options.headers, size: data.length } : data;
         calls.push([name, args]);
         return structuredClone((await commands[name]?.(args ?? {})) ?? null);
       },
@@ -245,5 +271,5 @@
   };
   const label = params.get("window") ?? "main";
   window.__TAURI_INTERNALS__ = { metadata: { currentWindow: { label } } };
-  window.mock = { ready: () => handlers.length > 0, calls, emit, state, people, setVoice, message };
+  window.mock = { ready: () => handlers.length > 0, calls, emit, state, people, setVoice, message, talk, ring, person };
 })();

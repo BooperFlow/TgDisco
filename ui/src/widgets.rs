@@ -54,6 +54,7 @@ pub enum Icon {
     Pause,
     Disk,
     Power,
+    Call,
 }
 
 #[component]
@@ -135,6 +136,9 @@ pub fn Glyph(icon: Icon) -> impl IntoView {
         Icon::Play => &["M8 5l11 7-11 7z"],
         Icon::Pause => &["M9 5v14M15 5v14"],
         Icon::Disk => &["M4 6h16v5H4zM4 13h16v5H4z", "M7.500 8.500v.1M7.500 15.500v.1"],
+        Icon::Call => &[
+            "M5 4h4l2 5-2.500 1.500a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z",
+        ],
         Icon::Power => &["M12 4v8", "M7 7a7.500 7.500 0 1 0 10 0"],
     };
     view! {

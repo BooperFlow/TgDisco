@@ -20,6 +20,8 @@ pub struct NotificationSettings {
     pub badge: bool,
     /// Считать и чаты без звука.
     pub count_muted: bool,
+    /// Звонить на этом устройстве, когда вас вызывают лично.
+    pub calls: bool,
 }
 
 impl Default for NotificationSettings {
@@ -34,6 +36,7 @@ impl Default for NotificationSettings {
             counters: true,
             badge: true,
             count_muted: false,
+            calls: true,
         }
     }
 }

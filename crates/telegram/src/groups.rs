@@ -117,7 +117,8 @@ impl Telegram {
                 members.push(GroupMember { user: self.directory.get(id), role, title });
             }
         }
-        members.sort_by_cached_key(|m| (m.role as u8, !m.user.online, m.user.name.to_lowercase()));
+        members
+            .sort_by_cached_key(|m| (m.role as u8, !m.user.online(), m.user.name.to_lowercase()));
         Ok(members)
     }
 

@@ -72,8 +72,10 @@ pub enum AppEvent {
     },
     UserStatus {
         user_id: i64,
-        online: bool,
+        seen: Seen,
     },
+    /// Нам звонят; `None` — уже нет.
+    IncomingCall(Option<IncomingCall>),
     Voice(VoiceState),
     /// Кто сейчас говорит (id пользователей).
     Speaking(Vec<i64>),

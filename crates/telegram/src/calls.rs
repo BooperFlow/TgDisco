@@ -38,6 +38,8 @@ impl CallHandle {
 pub(crate) struct CallCache {
     /// `None` — точно известно, что видеочата нет.
     by_chat: HashMap<i64, Option<CallHandle>>,
+    /// Названия видеочатов по их номерам; пустое — названия нет.
+    titles: HashMap<i64, String>,
     /// Дата-центры, куда уже перенесён вход.
     authorized_dcs: Vec<i32>,
 }
@@ -78,6 +80,44 @@ pub enum StreamPart {
 impl Telegram {
     pub(crate) fn note_call(&self, chat: i64, call: Option<CallHandle>) {
         self.call_cache.lock().by_chat.insert(chat, call);
+    }
+
+    pub(crate) fn note_call_title(&self, call: i64, title: Option<String>) {
+        self.call_cache.lock().titles.insert(call, title.unwrap_or_default());
+    }
+
+    pub(crate) fn known_call_title(&self, chat: i64) -> Option<String> {
+        let cache = self.call_cache.lock();
+        let call = cache.by_chat.get(&chat)?.as_ref()?;
+        cache.titles.get(&call.id).filter(|title| !title.is_empty()).cloned()
+    }
+
+    /// Имя, которое дали видеочату группы.
+    pub async fn call_title(&self, chat: i64) -> Result<Option<String>> {
+        let Some(call) = self.current_call(chat, false).await? else { return Ok(None) };
+        if !self.call_cache.lock().titles.contains_key(&call.id) {
+            let request = tl::functions::phone::GetGroupCall { call: call.input(), limit: 1 };
+            let tl::enums::phone::GroupCall::Call(answer) = self.client.invoke(&request).await?;
+            if let tl::enums::GroupCall::Call(info) = answer.call {
+                self.note_call_title(call.id, info.title);
+            }
+        }
+        Ok(self.known_call_title(chat))
+    }
+
+    /// Называет главный голосовой канал группы: у него нет темы, имя носит сам видеочат.
+    pub(crate) async fn rename_call(&self, chat: i64, name: &str) -> Result<()> {
+        let call = match self.current_call(chat, true).await? {
+            Some(call) => call,
+            None => self.start_call(chat).await?,
+        };
+        let title: String = name.chars().take(64).collect();
+        let request =
+            tl::functions::phone::EditGroupCallTitle { call: call.input(), title: title.clone() };
+        let updates = self.client.invoke(&request).await?;
+        self.remember_updates(&updates).await;
+        self.note_call_title(call.id, Some(title));
+        Ok(())
     }
 
     pub(crate) fn chat_of_call(&self, call_id: i64) -> Option<i64> {

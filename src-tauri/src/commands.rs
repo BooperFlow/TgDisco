@@ -7,9 +7,9 @@ use serde_json::Value;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{Manager, State};
 use tgd_shared::{
-    AppEvent, AudioDevices, AuthState, CacheUsage, Message, Overview, PlatformInfo, PluginGrant,
-    PluginInfo, PluginManifest, Preset, ServerChannels, Settings, StreamQuality, UpdateState, User,
-    VideoSources, VoiceState,
+    AppEvent, AudioDevices, AuthState, CacheUsage, IncomingCall, Message, Overview, PlatformInfo,
+    PluginGrant, PluginInfo, PluginManifest, Preset, Seen, ServerChannels, Settings, StreamQuality,
+    UpdateState, User, VideoSources, VoiceState,
 };
 use tgd_telegram::{ApiCredentials, QrStep, explain};
 
@@ -163,6 +163,8 @@ pub struct Presence {
     room_id: i64,
     active: bool,
     users: Vec<User>,
+    /// Имя, которое дали самому видеочату.
+    title: Option<String>,
 }
 
 #[tauri::command]
@@ -175,6 +177,7 @@ pub async fn voice_presence(core: Shared<'_>, rooms: Vec<i64>) -> Answer<Vec<Pre
                 room_id,
                 active: users.is_some(),
                 users: users.unwrap_or_default(),
+                title: telegram.call_title(room_id).await.unwrap_or_default(),
             }),
             Err(error) => tracing::debug!("кто в канале {room_id}: {error:#}"),
         }
@@ -212,9 +215,10 @@ pub async fn send_file(core: Shared<'_>, request: Request<'_>) -> Answer<Message
     let reply = header(&request, "x-reply").and_then(|v| v.parse().ok());
     let name = header(&request, "x-name").unwrap_or_else(|| "file".into());
     let caption = header(&request, "x-caption").unwrap_or_default();
+    let plain = header(&request, "x-plain").is_some_and(|value| value == "true");
     let data = body(&request)?;
     let telegram = core.telegram().map_err(text)?;
-    telegram.send_file(chat, topic, reply, &name, data, &caption).await.map_err(text)
+    telegram.send_file(chat, topic, reply, &name, data, &caption, plain).await.map_err(text)
 }
 
 #[tauri::command]
@@ -306,6 +310,24 @@ pub async fn create_channel(
         telegram.create_text_channel(server_id, &name).await
     };
     created.map_err(text)
+}
+
+#[tauri::command]
+pub async fn rename_channel(
+    core: Shared<'_>,
+    server_id: i64,
+    topic_id: Option<i32>,
+    voice: bool,
+    name: String,
+) -> Answer<()> {
+    let telegram = core.telegram().map_err(text)?;
+    telegram.rename_channel(server_id, topic_id, voice, &name).await.map_err(text)
+}
+
+/// Когда человек был в сети; ответ получает и весь остальной интерфейс.
+#[tauri::command]
+pub async fn refresh_seen(core: Shared<'_>, user_id: i64) -> Answer<Seen> {
+    core.telegram().map_err(text)?.refresh_seen(user_id).await.map_err(text)
 }
 
 #[tauri::command]
@@ -503,6 +525,29 @@ pub async fn join_voice(
     name: String,
 ) -> Answer<()> {
     core.voice.join(server_id, topic_id, name).await.map_err(text)
+}
+
+/// Звонит человеку; `camera` — сразу с видео.
+#[tauri::command]
+pub async fn start_call(core: Shared<'_>, user_id: i64, camera: Option<String>) -> Answer<()> {
+    core.voice.call(user_id, camera).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn answer_call(core: Shared<'_>, camera: Option<String>) -> Answer<()> {
+    core.voice.answer(camera).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn decline_call(core: Shared<'_>) -> Answer<()> {
+    core.voice.decline().await;
+    Ok(())
+}
+
+/// Кто звонит прямо сейчас: окно могли открыть посреди звонка.
+#[tauri::command]
+pub fn incoming_call(core: Shared<'_>) -> Option<IncomingCall> {
+    core.voice.incoming()
 }
 
 #[tauri::command]

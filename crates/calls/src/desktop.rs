@@ -12,7 +12,7 @@ use ntgcalls::{
     MediaSource, NTgCalls, SsrcGroup, StreamDevice, StreamMode, VideoDescription, VideoRotation,
 };
 use ntgcalls_sys as sys;
-use tgd_shared::{VideoSource, VideoSources};
+use tgd_shared::{KeyNumbers, PhoneProtocol, PhoneRoute, VideoSource, VideoSources};
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
@@ -88,9 +88,10 @@ impl CallEngine {
         });
 
         let events = reporter.clone();
-        calls.on_frames(move |_, mode, device, frames| {
+        calls.on_frames(move |chat, mode, device, frames| {
+            let number = |ssrc: i64| if is_direct(chat) { PEER } else { ssrc as u32 };
             let source = |ssrc: i64| match (mode, device) {
-                (StreamMode::Playback, _) => FrameSource::Remote(ssrc as u32),
+                (StreamMode::Playback, _) => FrameSource::Remote(number(ssrc)),
                 (StreamMode::Capture, StreamDevice::Camera) => FrameSource::OwnCamera,
                 (StreamMode::Capture, _) => FrameSource::OwnScreen,
             };
@@ -100,7 +101,7 @@ impl CallEngine {
                         let audio = frames
                             .into_iter()
                             .filter(|f| f.frame_data.codec == Codec::Pcm)
-                            .map(|f| (f.ssrc as u32, bytes_to_pcm(&f.data)))
+                            .map(|f| (number(f.ssrc), bytes_to_pcm(&f.data)))
                             .collect();
                         events.emit(EngineEvent::Audio(audio));
                     }
@@ -159,8 +160,97 @@ impl CallEngine {
             })
         });
 
+        let events = reporter.clone();
+        calls.on_signaling_data(move |chat, data| events.emit(EngineEvent::Signal { chat, data }));
+
+        let events = reporter.clone();
+        calls.on_remote_source_change(move |chat, source| {
+            let media = match source.device {
+                StreamDevice::Microphone => PeerMedia::Microphone,
+                StreamDevice::Camera => PeerMedia::Camera,
+                StreamDevice::Screen => PeerMedia::Screen,
+                StreamDevice::Speaker => return,
+            };
+            let active = source.state == ntgcalls::StreamStatus::Active;
+            if is_direct(chat) {
+                events.emit(EngineEvent::PeerMedia { chat, media, active });
+            }
+        });
+
         Ok(Self(calls, reporter))
     }
+
+    // ---------------------------------------------------------------- личные звонки
+
+    pub async fn protocol() -> Result<PhoneProtocol> {
+        let ours = NTgCalls::get_protocol()?;
+        Ok(PhoneProtocol {
+            min_layer: ours.min_layer,
+            max_layer: ours.max_layer,
+            udp_p2p: ours.udp_p2p,
+            udp_reflector: ours.udp_reflector,
+            versions: ours.library_versions,
+        })
+    }
+
+    /// Готовит личный звонок. Звонящему возвращает отпечаток его половины ключа, а тому, кому
+    /// звонят, — саму половину; `key_hash` — присланный звонящим отпечаток.
+    pub async fn create_direct(
+        &self,
+        user: i64,
+        numbers: KeyNumbers,
+        key_hash: Option<&[u8]>,
+    ) -> Result<Vec<u8>> {
+        let KeyNumbers { g, p, random } = numbers;
+        Portable(self.0.create_p2p_call(user)).await?;
+        let config = ntgcalls::DhConfig { g, p, random };
+        Ok(Portable(self.0.init_exchange(user, &config, key_hash)).await?)
+    }
+
+    /// Складывает ключ из половин. Возвращает свою половину и отпечаток готового ключа; если
+    /// чужая половина или отпечаток не те, что обещаны, — ошибка.
+    pub async fn exchange(
+        &self,
+        user: i64,
+        key: &[u8],
+        fingerprint: i64,
+    ) -> Result<(Vec<u8>, i64)> {
+        let ready = Portable(self.0.exchange_keys(user, key, fingerprint)).await?;
+        Ok((ready.g_a_or_b, ready.key_fingerprint))
+    }
+
+    pub async fn connect_direct(&self, user: i64, route: &PhoneRoute) -> Result<()> {
+        let servers: Vec<_> = route
+            .servers
+            .iter()
+            .map(|s| ntgcalls::RTCServer {
+                id: s.id as u64,
+                ipv4: s.ipv4.clone(),
+                ipv6: s.ipv6.clone(),
+                port: s.port,
+                username: s.username.clone(),
+                password: s.password.clone(),
+                turn: s.turn,
+                stun: s.stun,
+                tcp: s.tcp,
+                peer_tag: s.peer_tag.clone(),
+            })
+            .collect();
+        let parameters = route.parameters.as_deref();
+        let connect = self.0.connect_p2p(user, &servers, &route.versions, route.direct, parameters);
+        Ok(Portable(connect).await?)
+    }
+
+    pub async fn signal(&self, user: i64, data: &[u8]) -> Result<()> {
+        Ok(Portable(self.0.send_signaling_data(user, data)).await?)
+    }
+
+    /// Четыре эмодзи, по которым собеседники сверяют ключ.
+    pub async fn emojis(&self, user: i64) -> Result<String> {
+        Ok(Portable(self.0.get_emojis_fingerprint(user)).await?)
+    }
+
+    // ---------------------------------------------------------------- голосовые каналы
 
     /// Начинает звонок и возвращает параметры для `phone.joinGroupCall`.
     pub async fn create(&self, chat: i64) -> Result<String> {
@@ -441,31 +531,59 @@ mod tests {
 
     type Events = mpsc::UnboundedReceiver<EngineEvent>;
 
-    /// Две стороны прямого звонка: сервер не нужен, а кодеки и сеть настоящие.
+    /// Известное простое число Telegram: тем же оно приходит и с сервера.
+    const PRIME: &str = "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f\
+        48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c37\
+        20fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f64\
+        2477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4\
+        a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754\
+        fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4\
+        e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f\
+        0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b";
+
+    fn numbers(random: u8) -> KeyNumbers {
+        let digits = PRIME.as_bytes().as_chunks::<2>().0;
+        let byte =
+            |pair: &[u8; 2]| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+        KeyNumbers { g: 3, p: digits.iter().map(byte).collect(), random: vec![random; 256] }
+    }
+
+    /// Две стороны личного звонка. Telegram заменяет передача сообщений напрямую, а ключи,
+    /// кодеки и сеть настоящие.
     async fn pair() -> [(Arc<CallEngine>, Events); 2] {
         let side = || {
             let (events, received) = mpsc::unbounded_channel();
             let (signal, signals) = mpsc::unbounded_channel();
-            let mut engine =
-                CallEngine::new(Box::new(move |event| drop(events.send(event)))).unwrap();
-            engine.0.on_signaling_data(move |_, data| drop(signal.send(data)));
-            (Arc::new(engine), received, signals)
+            let engine = CallEngine::new(Box::new(move |event| match event {
+                EngineEvent::Signal { data, .. } => drop(signal.send(data)),
+                event => drop(events.send(event)),
+            }));
+            (Arc::new(engine.unwrap()), received, signals)
         };
         let ((a, mut a_events, a_signals), (b, mut b_events, b_signals)) = (side(), side());
-        for (engine, outgoing) in [(&a, true), (&b, false)] {
-            Portable(engine.0.create_p2p_call(CHAT)).await.unwrap();
-            Portable(engine.0.skip_exchange(CHAT, &[7; 256], outgoing)).await.unwrap();
+        let hash = a.create_direct(CHAT, numbers(1), None).await.unwrap();
+        let answer = b.create_direct(CHAT, numbers(2), Some(&hash)).await.unwrap();
+        let (key, fingerprint) = a.exchange(CHAT, &answer, 0).await.unwrap();
+        assert_eq!(b.exchange(CHAT, &key, fingerprint).await.unwrap().1, fingerprint);
+        let emojis = a.emojis(CHAT).await.unwrap();
+        assert!(!emojis.is_empty());
+        assert_eq!(emojis, b.emojis(CHAT).await.unwrap());
+
+        for engine in [&a, &b] {
+            engine.set_capture(CHAT, &Capture::default()).await.unwrap();
+            engine.enable_playback(CHAT).await.unwrap();
         }
         for (target, mut signals) in [(b.clone(), a_signals), (a.clone(), b_signals)] {
             tokio::spawn(async move {
                 while let Some(data) = signals.recv().await {
-                    let _ = Portable(target.0.send_signaling_data(CHAT, &data)).await;
+                    let _ = target.signal(CHAT, &data).await;
                 }
             });
         }
+        let versions = CallEngine::protocol().await.unwrap().versions;
+        let route = PhoneRoute { servers: vec![], versions, direct: true, parameters: None };
         for engine in [&b, &a] {
-            let versions = ["8.0.0".to_owned()];
-            Portable(engine.0.connect_p2p(CHAT, &[], &versions, true, None)).await.unwrap();
+            engine.connect_direct(CHAT, &route).await.unwrap();
         }
         for events in [&mut a_events, &mut b_events] {
             wait(events, |event| {
@@ -475,6 +593,59 @@ mod tests {
             .await;
         }
         [(a, a_events), (b, b_events)]
+    }
+
+    #[tokio::test]
+    async fn a_swapped_key_is_noticed() {
+        let engine = |_| CallEngine::new(Box::new(|_| {})).unwrap();
+        let [a, b, thief] = [0, 1, 2].map(engine);
+        let hash = a.create_direct(CHAT, numbers(1), None).await.unwrap();
+        thief.create_direct(CHAT, numbers(3), None).await.unwrap();
+        let answer = b.create_direct(CHAT, numbers(2), Some(&hash)).await.unwrap();
+        let (key, fingerprint) = thief.exchange(CHAT, &answer, 0).await.unwrap();
+        assert!(b.exchange(CHAT, &key, fingerprint).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_other_side_knows_what_is_shown() {
+        let [(sender, _sent), (_viewer, mut seen)] = pair().await;
+        let external = VideoDescription {
+            format: Some(Format::I420),
+            ..video(
+                &VideoInput { device: String::new(), width: 320, height: 180, fps: 30 },
+                MediaSource::External,
+            )
+        };
+        let show = async |camera, screen| {
+            let media = MediaDescription {
+                microphone: Some(external_audio(1, VOICE_BITRATE)),
+                speaker: None,
+                camera,
+                screen,
+            };
+            let set = sender.0.set_stream_sources(CHAT, StreamMode::Capture, &media);
+            Portable(set).await.unwrap();
+        };
+        let mut told = async |media, active| {
+            wait(&mut seen, |event| match event {
+                EngineEvent::PeerMedia { media: m, active: a, .. } => {
+                    (m == media && a == active).then_some(())
+                }
+                _ => None,
+            })
+            .await;
+        };
+        // О включённом микрофоне узнают ещё до «соединено», поэтому здесь его не ждём.
+        show(Some(external.clone()), None).await;
+        told(PeerMedia::Camera, true).await;
+        show(None, Some(external)).await;
+        told(PeerMedia::Screen, true).await;
+        show(None, None).await;
+        told(PeerMedia::Screen, false).await;
+        sender.set_muted(CHAT, true).await.unwrap();
+        told(PeerMedia::Microphone, false).await;
+        sender.set_muted(CHAT, false).await.unwrap();
+        told(PeerMedia::Microphone, true).await;
     }
 
     async fn wait<T>(events: &mut Events, mut check: impl FnMut(EngineEvent) -> Option<T>) -> T {
@@ -522,16 +693,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn people_hear_each_other() {
         let mut sides = pair().await;
-        for (engine, _) in &sides {
-            engine.set_capture(CHAT, &Capture::default()).await.unwrap();
-            engine.enable_playback(CHAT).await.unwrap();
-        }
         let voices: Vec<_> = sides.iter().map(|(engine, _)| hum(engine.clone())).collect();
         for (_, events) in &mut sides {
             let mut heard = Vec::new();
             let clear = wait(events, |event| {
                 let EngineEvent::Audio(people) = event else { return None };
-                for (_, stereo) in people {
+                for (source, stereo) in people {
+                    assert_eq!(source, PEER);
                     assert_eq!(stereo.len(), 960, "ждём 10 мс стерео");
                     heard.extend(stereo.chunks(2).map(|pair| f32::from(pair[0])));
                 }
@@ -549,8 +717,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn video_arrives_as_raw_pictures() {
-        let [(sender, _sent), (viewer, mut seen)] = pair().await;
-        viewer.enable_playback(CHAT).await.unwrap();
+        let [(sender, _sent), (_viewer, mut seen)] = pair().await;
         let input =
             VideoInput { device: String::new(), width: SIZE.0 as _, height: SIZE.1 as _, fps: 30 };
         // Так же описан показ экрана на Android: несжатые кадры от нас самих.
@@ -585,9 +752,7 @@ mod tests {
             }
         });
         let frame = wait(&mut seen, |event| match event {
-            EngineEvent::Video(frame) if matches!(frame.source, FrameSource::Remote(_)) => {
-                Some(frame)
-            }
+            EngineEvent::Video(frame) if frame.source == FrameSource::Remote(PEER) => Some(frame),
             _ => None,
         })
         .await;
@@ -605,10 +770,9 @@ mod tests {
     async fn the_screen_is_shown_without_a_sound_server() {
         let sources = CallEngine::video_sources().await.unwrap();
         println!("{sources:?}");
-        let [(sender, _sent), (viewer, mut seen)] = pair().await;
+        let [(sender, _sent), (_viewer, mut seen)] = pair().await;
         // В программе этот цикл крутит GTK.
         NTgCalls::enable_glib_loop(true).unwrap();
-        viewer.enable_playback(CHAT).await.unwrap();
         let screen =
             VideoInput { device: sources.screens[0].id.clone(), width: 1280, height: 720, fps: 30 };
         let media = MediaDescription {
@@ -619,7 +783,7 @@ mod tests {
         };
         Portable(sender.0.set_stream_sources(CHAT, StreamMode::Capture, &media)).await.unwrap();
         let blue = wait(&mut seen, |event| match event {
-            EngineEvent::Video(frame) if matches!(frame.source, FrameSource::Remote(_)) => {
+            EngineEvent::Video(frame) if frame.source == FrameSource::Remote(PEER) => {
                 let luma = (frame.width * frame.height) as usize;
                 let (y, u) = (frame.data[luma / 2], frame.data[luma + luma / 8]);
                 (y < 60 && u > 200).then_some((frame.width, frame.height, y, u))

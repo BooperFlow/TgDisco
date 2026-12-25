@@ -35,6 +35,18 @@ fn rpc_text(name: &str, value: Option<u32>) -> String {
         "TOPIC_CLOSED" => "Канал закрыт для сообщений.",
         "GROUPCALL_FORBIDDEN" => "Голосовой чат завершён или недоступен.",
         "GROUPCALL_NOT_MODIFIED" => "Состояние звонка не изменилось.",
+        "USER_PRIVACY_RESTRICTED" => "Этот человек запретил себе звонить.",
+        "USER_IS_BLOCKED" | "YOU_BLOCKED_USER" => {
+            "Позвонить нельзя: один из вас заблокировал другого."
+        }
+        "PARTICIPANT_VERSION_OUTDATED" => {
+            "У собеседника слишком старый Telegram: он не сможет ответить."
+        }
+        "CALL_OCCUPY_FAILED" | "CALL_ALREADY_DECLINED" => "Звонок уже завершён.",
+        "CALL_PROTOCOL_LAYER_INVALID" | "CALL_PROTOCOL_COMPAT_LAYER_INVALID" => {
+            "Приложения не нашли общего способа связи: обновите оба."
+        }
+        "TOPIC_NOT_MODIFIED" => "Ничего не изменилось.",
         "PARTICIPANT_JOIN_MISSING" => "Соединение со звонком потеряно.",
         "INVITE_HASH_EXPIRED" | "INVITE_HASH_INVALID" => "Ссылка-приглашение не работает.",
         "INVITE_REQUEST_SENT" => "Заявка отправлена, ждите одобрения.",

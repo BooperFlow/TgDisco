@@ -23,6 +23,14 @@ pub(crate) fn voice_topic_name(title: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+pub(crate) fn voice_title(name: &str) -> String {
+    format!("{VOICE_PREFIX} {name}")
+}
+
+fn room_title(name: &str, server: &str) -> String {
+    format!("{VOICE_PREFIX} {name} · {server}").chars().take(128).collect()
+}
+
 /// Комнаты прячутся из списка серверов: они видны внутри своего сервера.
 pub(crate) fn is_room_title(title: &str) -> bool {
     voice_topic_name(title).is_some()
@@ -192,6 +200,15 @@ impl Telegram {
         self.set_archived(chat, true).await
     }
 
+    /// Права на комнату бывают не у всех, кто управляет сервером: тогда её имя остаётся прежним.
+    pub(crate) async fn rename_room(&self, server: i64, topic: i32, name: &str) {
+        let Some(chat) = self.rooms.get(server, topic).and_then(|room| room.chat) else { return };
+        let title = room_title(name, &self.directory.get(server).name);
+        if let Err(error) = self.rename_group(chat, &title).await {
+            tracing::warn!("имя группы голосового канала: {error:#}");
+        }
+    }
+
     pub async fn create_voice_channel(&self, server: i64, name: &str) -> Result<i32> {
         let name = name.trim();
         if name.is_empty() {
@@ -200,8 +217,7 @@ impl Telegram {
         // Проверяем сервер до создания группы, чтобы не оставить осиротевшую комнату.
         self.input_channel(server).await?;
         let server_name = self.directory.get(server).name;
-        let title = format!("{VOICE_PREFIX} {name} · {server_name}");
-        let title: String = title.chars().take(128).collect();
+        let title = room_title(name, &server_name);
         let about = format!("Голосовой канал сервера «{server_name}» в TgDisco");
         let room = self.create_group(&title, &about, false).await?;
         let topic = match self.announce_room(server, room, name).await {
@@ -225,7 +241,7 @@ impl Telegram {
     async fn announce_room(&self, server: i64, room: i64, name: &str) -> Result<i32> {
         let link = self.invite_link(room).await?;
         let invite = link.strip_prefix("https://t.me/+").context("неожиданный вид приглашения")?;
-        let topic = self.create_topic(server, &format!("{VOICE_PREFIX} {name}")).await?;
+        let topic = self.create_topic(server, &voice_title(name)).await?;
         self.client
             .send_message(
                 self.peer(server).await?,
@@ -288,6 +304,7 @@ mod tests {
         assert_eq!(voice_topic_name("🔊\u{fe0f} Игры"), Some("Игры"));
         assert_eq!(voice_topic_name("Музыка"), None);
         assert_eq!(voice_topic_name("🔊 "), None);
-        assert!(is_room_title("🔊 Музыка · Сервер"));
+        assert!(is_room_title(&room_title("Музыка", "Сервер")));
+        assert_eq!(voice_topic_name(&voice_title("Ночь")), Some("Ночь"));
     }
 }

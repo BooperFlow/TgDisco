@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use jni::JNIEnv;
-use jni::objects::{JClass, JString, JValue};
+use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jlong};
 use tgd_shared::{AppEvent, AuthState};
 
-use super::{Card, Place};
+use super::{Card, Place, Ring};
 use crate::core::Core;
 use crate::java::Bridge;
 
@@ -33,6 +33,19 @@ pub async fn show(card: &Card, alert: bool) -> Result<()> {
         let card = env.new_string(card)?;
         let args = [JValue::from(&card), alert.into()];
         env.call_static_method(class, "show", "(Ljava/lang/String;Z)V", &args)?.v()
+    })
+    .await
+}
+
+/// Мелодию и вибрацию даёт само уведомление: так они слушаются режима телефона.
+pub async fn ring(ring: Option<&Ring>) -> Result<()> {
+    let ring = ring.map(serde_json::to_string).transpose()?;
+    JAVA.call(move |env, class| {
+        let ring = match ring {
+            Some(ring) => JObject::from(env.new_string(ring)?),
+            None => JObject::null(),
+        };
+        env.call_static_method(class, "ring", "(Ljava/lang/String;)V", &[(&ring).into()])?.v()
     })
     .await
 }

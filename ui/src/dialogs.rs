@@ -6,10 +6,11 @@ use tgd_shared::{PluginManifest, StreamQuality, VideoSource, VideoSources};
 
 use crate::api;
 use crate::media::Viewer;
+use crate::outgoing::{self, SendFile};
 use crate::people::{GroupView, ProfileView};
 use crate::report::Report;
 use crate::settings::Settings;
-use crate::state::{Action, App, Dialog, Place, Tab, app};
+use crate::state::{Action, App, Channel, Dialog, Place, Tab, app};
 use crate::system::ProxyForm;
 use crate::widgets::{Icon, IconButton, Toggle};
 
@@ -28,6 +29,10 @@ pub fn Dialogs() -> impl IntoView {
                 Dialog::AddChannel { server_id } => {
                     ("Новый канал", "", view! { <AddChannel server_id /> }.into_any())
                 }
+                Dialog::RenameChannel(channel) => {
+                    ("Название канала", "", view! { <RenameChannel channel /> }.into_any())
+                }
+                Dialog::SendFile => (outgoing::title(app), "", view! { <SendFile /> }.into_any()),
                 Dialog::Stream => ("Начать стрим", "", view! { <Stream /> }.into_any()),
                 Dialog::Cameras(cameras) => {
                     ("Выберите камеру", "", view! { <Cameras cameras /> }.into_any())
@@ -163,6 +168,41 @@ fn AddChannel(server_id: i64) -> impl IntoView {
             </Show>
             <button disabled=move || busy.get() || name.with(|n| n.trim().is_empty())>
                 {move || if busy.get() { "Создаём…" } else { "Создать" }}
+            </button>
+        </form>
+    }
+}
+
+#[component]
+fn RenameChannel(channel: Channel) -> impl IntoView {
+    let app = app();
+    let Channel { server_id, topic_id, voice, name: old, .. } = channel;
+    let (name, busy) = (RwSignal::new(old.clone()), RwSignal::new(false));
+    let same = move || name.with(|n| n.trim().is_empty() || n.trim() == old);
+    let note = match (topic_id, voice) {
+        (None, false) => {
+            "Пока в этой группе один канал без имени. Чтобы его назвать, TgDisco включит в группе темы: их увидят все участники, и в самом Telegram тоже. Выключить темы можно в настройках группы."
+        }
+        (None, true) => {
+            "Это главный видеочат группы, имя хранится в нём самом. Если видеочат полностью завершить в Telegram, канал снова станет называться «Общий»."
+        }
+        _ => "Новое название увидят все участники, и в самом Telegram тоже.",
+    };
+    view! {
+        <form on:submit=move |event| {
+            event.prevent_default();
+            let args = json!({
+                "serverId": server_id,
+                "topicId": topic_id,
+                "voice": voice,
+                "name": name.get_untracked(),
+            });
+            finish(app, busy, "rename_channel", args, move |_: Value| app.load_channels(server_id, false));
+        }>
+            <label>"Название" <input maxlength="60" autofocus bind:value=name /></label>
+            <small>{note}</small>
+            <button disabled=move || busy.get() || same()>
+                {move || if busy.get() { "Сохраняем…" } else { "Сохранить" }}
             </button>
         </form>
     }
