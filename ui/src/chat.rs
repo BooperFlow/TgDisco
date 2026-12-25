@@ -337,6 +337,11 @@ fn Messages(draft: Draft) -> impl IntoView {
         });
         now
     });
+    Effect::new(move |_| {
+        if let Some(list) = list.get() {
+            api::follow_resize(&list);
+        }
+    });
     // На телефоне клавиатура уступает место ленте, пока её листают, и возвращается внизу.
     let mobile = move || app.platform.with_untracked(|p| p.mobile);
     let scrolls = StoredValue::new(0_u32);

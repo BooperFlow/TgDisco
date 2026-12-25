@@ -133,8 +133,8 @@ impl Core {
     /// Окно или приложение снова перед глазами.
     pub fn seen(&self, visible: bool) {
         self.notifier.set_visible(visible);
-        if visible && let Ok(telegram) = self.telegram() {
-            tauri::async_runtime::spawn(async move { telegram.check_link().await });
+        if let Ok(telegram) = self.telegram() {
+            telegram.set_visible(visible);
         }
     }
 
@@ -205,6 +205,7 @@ impl Core {
         let telegram =
             Telegram::connect(api, &self.data_dir, &self.cache_dir, listeners, proxy).await?;
         *self.telegram.lock() = Some(telegram.clone());
+        telegram.set_visible(self.notifier.is_visible());
         self.voice.set_telegram(Some(telegram.clone()));
         if self.outdated(attempt) {
             self.close();

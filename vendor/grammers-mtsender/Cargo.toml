@@ -92,3 +92,8 @@ version = "0.1.44"
 [dependencies.url]
 version = "2.5.8"
 optional = true
+
+[dev-dependencies.tokio]
+version = "1.54.1"
+features = ["macros", "net", "rt", "time"]
+default-features = false

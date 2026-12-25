@@ -38,6 +38,12 @@ const PING_DELAY: Duration = Duration::from_secs(60);
 /// are getting through consistently enough.
 const NO_PING_DISCONNECT: i32 = 75;
 
+/// TgDisco: how long the answer to [`Sender::probe`] may take.
+const PROBE_WAIT: Duration = Duration::from_secs(6);
+
+/// TgDisco: with this much still to be sent, the answer to a probe is stuck behind it.
+const HEAVY: usize = 64 * 1024;
+
 /// Generate a "random" ping ID.
 pub(crate) fn generate_random_id() -> i64 {
     static LAST_ID: AtomicI64 = AtomicI64::new(0);
@@ -68,6 +74,8 @@ pub struct Sender<T: Transport, M: mtp::Mtp> {
     next_ping: Instant,
     /// TgDisco: whether anything has arrived since the last ping was sent.
     heard: bool,
+    /// TgDisco: whether the pending ping was sent by [`Sender::probe`].
+    probing: bool,
 }
 
 struct Request {
@@ -111,7 +119,34 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
             requests: vec![],
             next_ping: Instant::now() + PING_DELAY,
             heard: true,
+            probing: false,
         })
+    }
+
+    /// TgDisco: finds out soon whether the connection is still alive instead of waiting for
+    /// the regular ping. If nothing at all arrives, [`Self::step`] fails as with any dead one.
+    pub fn probe(&mut self) {
+        if self.probing {
+            return;
+        }
+        if self.heard {
+            self.on_ping_timeout();
+        }
+        self.probing = true;
+        self.next_ping = self.next_ping.min(Instant::now() + PROBE_WAIT);
+    }
+
+    fn on_silence(&mut self) -> Result<(), ReadError> {
+        let probing = std::mem::take(&mut self.probing);
+        let unanswered: usize = self.requests.iter().map(|request| request.body.len()).sum();
+        if self.heard {
+            self.on_ping_timeout();
+        } else if probing && unanswered > HEAVY {
+            self.next_ping = Instant::now() + PING_DELAY;
+        } else {
+            return Err(ReadError::Io(io::ErrorKind::TimedOut.into()));
+        }
+        Ok(())
     }
 
     /// Shutdown the connection.
@@ -204,12 +239,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
             }
             // TgDisco: a connection may die silently (another network, a router that forgot us).
             // The answer to the previous ping had plenty of time to arrive.
-            _ = sleep => if self.heard {
-                self.on_ping_timeout();
-                Ok(Vec::new())
-            } else {
-                Err(ReadError::Io(io::ErrorKind::TimedOut.into()))
-            }
+            _ = sleep => self.on_silence().map(|()| Vec::new()),
         };
 
         match res {
@@ -573,6 +603,7 @@ pub async fn generate_auth_key<T: Transport>(
         requests: sender.requests,
         next_ping: Instant::now() + PING_DELAY,
         heard: true,
+        probing: false,
     })
 }
 
@@ -583,4 +614,43 @@ pub async fn connect_with_auth<T: Transport>(
     auth_key: [u8; 256],
 ) -> Result<Sender<T, mtp::Encrypted>, io::Error> {
     Sender::connect(transport, mtp::Encrypted::build().finish(auth_key), addr).await
+}
+
+#[cfg(test)]
+mod tests {
+    use grammers_mtproto::transport::Full;
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
+
+    use super::*;
+
+    async fn beside_a_silent_server(body: usize) -> Result<(), ReadError> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mtp = mtp::Encrypted::build().finish([7; 256]);
+        let connecting = Sender::connect(Full::new(), mtp, ServerAddr::Tcp { address });
+        let (sender, accepted) = tokio::join!(connecting, listener.accept());
+        let (mut sender, _silent) = (sender.unwrap(), accepted.unwrap());
+        let (tx, _rx) = oneshot::channel();
+        sender.enqueue_body(vec![1; body], tx);
+        sender.probe();
+        let steps = async {
+            loop {
+                sender.step().await?;
+            }
+        };
+        timeout(PROBE_WAIT + Duration::from_secs(1), steps)
+            .await
+            .unwrap_or(Ok(()))
+    }
+
+    #[tokio::test]
+    async fn silence_after_a_probe_ends_the_connection() {
+        let (idle, sending) = tokio::join!(
+            beside_a_silent_server(8),
+            beside_a_silent_server(2 * HEAVY)
+        );
+        assert!(matches!(idle, Err(ReadError::Io(e)) if e.kind() == io::ErrorKind::TimedOut));
+        assert!(sending.is_ok(), "a large file is still on its way");
+    }
 }

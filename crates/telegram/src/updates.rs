@@ -12,7 +12,7 @@ use grammers_session::updates::UpdatesLike;
 use grammers_tl_types as tl;
 use parking_lot::Mutex;
 use tgd_shared::AppEvent;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::{sleep, timeout};
 
 use crate::calls::{CallHandle, CallParticipant};
@@ -44,9 +44,10 @@ fn changes_channels(message: &tl::enums::Message) -> Option<i64> {
 
 /// Сколько последних номеров помнить в каждом чате, чтобы не принять одно сообщение дважды.
 const REMEMBERED: usize = 64;
-/// Ответа на вопрос «ты здесь?» дольше не ждём: значит, соединение мертво.
-const ALIVE_WITHIN: Duration = Duration::from_secs(6);
-const CHECK_EVERY: Duration = Duration::from_secs(20);
+/// Как часто убеждаться, что связь жива, пока приложение перед глазами. В фоне хватает
+/// ежеминутной проверки самой библиотеки: лишние будили бы телефон.
+const CHECK_EVERY: Duration = Duration::from_secs(15);
+const ANSWER_WAIT: Duration = Duration::from_secs(6);
 /// Обрыв короче этого человеку не показываем.
 const BLINK: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(3);
@@ -56,9 +57,31 @@ const NAME_WAIT: Duration = Duration::from_secs(4);
 pub(crate) struct Link {
     pool: SenderPoolHandle,
     feed: mpsc::Sender<UpdatesLike>,
-    lost: Arc<AtomicBool>,
-    checked: Mutex<Instant>,
+    state: Arc<LinkState>,
     recent: Mutex<HashMap<i64, VecDeque<i32>>>,
+}
+
+#[derive(Default)]
+struct LinkState {
+    lost: AtomicBool,
+    /// Приложение перед глазами.
+    visible: AtomicBool,
+    changed: Notify,
+}
+
+impl LinkState {
+    fn lose(&self) {
+        self.lost.store(true, Relaxed);
+        self.changed.notify_one();
+    }
+
+    /// Ждёт обрыва, а пока на приложение смотрят — и очередной проверки.
+    async fn next(&self) {
+        match self.visible.load(Relaxed) {
+            true => drop(timeout(CHECK_EVERY, self.changed.notified()).await),
+            false => self.changed.notified().await,
+        }
+    }
 }
 
 impl Link {
@@ -67,26 +90,19 @@ impl Link {
         mut updates: mpsc::Receiver<UpdatesLike>,
     ) -> (Self, mpsc::Receiver<UpdatesLike>) {
         let (feed, relayed) = mpsc::channel(256);
-        let lost = Arc::new(AtomicBool::new(false));
-        let (out, broken) = (feed.clone(), lost.clone());
+        let state = Arc::new(LinkState::default());
+        let (out, link) = (feed.clone(), state.clone());
         tokio::spawn(async move {
             while let Some(update) = updates.recv().await {
                 if matches!(update, UpdatesLike::ConnectionClosed) {
-                    broken.store(true, Relaxed);
+                    link.lose();
                 }
                 if out.send(update).await.is_err() {
                     return;
                 }
             }
         });
-        let link = Self {
-            pool,
-            feed,
-            lost,
-            checked: Mutex::new(Instant::now()),
-            recent: Default::default(),
-        };
-        (link, relayed)
+        (Self { pool, feed, state, recent: Default::default() }, relayed)
     }
 
     /// Пока навёрстываем пропущенное, одно сообщение может прийти двумя путями.
@@ -131,7 +147,7 @@ impl Telegram {
                         tracing::warn!("обновление: {error}");
                         let Some(telegram) = Weak::upgrade(&weak) else { return };
                         if matches!(error, InvocationError::Io(_)) {
-                            telegram.link.lost.store(true, Relaxed);
+                            telegram.link.state.lose();
                         }
                         drop(telegram);
                         sleep(Duration::from_secs(2)).await;
@@ -139,28 +155,15 @@ impl Telegram {
                 }
             }
         });
-        let watching = tokio::spawn(watch_link(Arc::downgrade(self)));
+        let watching = tokio::spawn(watch_link(Arc::downgrade(self), self.link.state.clone()));
         self.tasks.lock().extend([task, watching]);
     }
 
-    /// Проверяет связь, когда человек вернулся к приложению: пока телефон спал или менял сеть,
-    /// соединение могло тихо умереть, а сам телефон узнал бы об этом нескоро.
-    pub async fn check_link(&self) {
-        {
-            let mut checked = self.link.checked.lock();
-            if checked.elapsed() < CHECK_EVERY || self.link.lost.load(Relaxed) {
-                return;
-            }
-            *checked = Instant::now();
-        }
-        let Ok(home) = self.session.home_dc_id() else { return };
-        let question = self.client.invoke(&tl::functions::updates::GetState {});
-        if timeout(ALIVE_WITHIN, question).await.is_err() {
-            tracing::warn!("связь: сервер не отвечает, подключаемся заново");
-            self.link.pool.disconnect_from_dc(home);
-            self.link.lost.store(true, Relaxed);
-            let _ = self.link.feed.send(UpdatesLike::ConnectionClosed).await;
-        }
+    /// Смотрят ли на приложение. Пока телефон спал или менял сеть, соединение могло тихо
+    /// умереть, поэтому вернувшемуся человеку связь проверяем сразу.
+    pub fn set_visible(&self, visible: bool) {
+        self.link.state.visible.store(visible, Relaxed);
+        self.link.state.changed.notify_one();
     }
 
     /// С какого места следить за группами: иначе первое же пропущенное в тихой группе
@@ -336,21 +339,29 @@ impl Telegram {
 }
 
 /// Сообщает интерфейсу, что связь пропала, а когда вернулась — что пора всё перечитать.
-async fn watch_link(telegram: Weak<Telegram>) {
+async fn watch_link(telegram: Weak<Telegram>, link: Arc<LinkState>) {
+    let mut checked = Instant::now();
     'watch: loop {
-        sleep(BLINK).await;
+        link.next().await;
         let Some(telegram) = telegram.upgrade() else { return };
-        if !telegram.link.lost.load(Relaxed) {
+        if !link.lost.load(Relaxed) {
+            if link.visible.load(Relaxed) && checked.elapsed() >= CHECK_EVERY {
+                checked = Instant::now();
+                if let Ok(home) = telegram.session.home_dc_id() {
+                    telegram.link.pool.probe(home);
+                }
+            }
             continue;
         }
         let question = tl::functions::updates::GetState {};
         let mut hidden = true;
         loop {
-            match timeout(ALIVE_WITHIN, telegram.client.invoke(&question)).await {
+            let wait = if hidden { BLINK } else { ANSWER_WAIT };
+            match timeout(wait, telegram.client.invoke(&question)).await {
                 Ok(Ok(_)) => break,
                 // Вход ещё не выполнен: перечитывать нечего.
                 Ok(Err(InvocationError::Rpc(error))) if error.code == 401 => {
-                    telegram.link.lost.store(false, Relaxed);
+                    link.lost.store(false, Relaxed);
                     continue 'watch;
                 }
                 _ => {}
@@ -361,7 +372,7 @@ async fn watch_link(telegram: Weak<Telegram>) {
             }
             sleep(RETRY).await;
         }
-        telegram.link.lost.store(false, Relaxed);
+        link.lost.store(false, Relaxed);
         // Пропущенные сообщения приходят следом за соединением.
         sleep(BLINK).await;
         telegram.emit(AppEvent::Link(true));

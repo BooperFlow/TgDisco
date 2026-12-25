@@ -54,7 +54,16 @@ enum Request {
     Disconnect {
         dc_id: i32,
     },
+    /// TgDisco: see [`SenderPoolHandle::probe`].
+    Probe {
+        dc_id: i32,
+    },
     Quit,
+}
+
+enum Command {
+    Invoke(Rpc),
+    Probe,
 }
 
 struct Rpc {
@@ -64,7 +73,7 @@ struct Rpc {
 
 struct ConnectionInfo {
     dc_id: i32,
-    rpc_tx: mpsc::UnboundedSender<Rpc>,
+    rpc_tx: mpsc::UnboundedSender<Command>,
     abort_handle: AbortHandle,
 }
 
@@ -171,6 +180,12 @@ impl SenderPoolHandle {
     /// when the old connection is known to not be needed anymore.
     pub fn disconnect_from_dc(&self, dc_id: i32) -> bool {
         self.0.send(Request::Disconnect { dc_id }).is_ok()
+    }
+
+    /// TgDisco: asks the datacenter whether it is still there. If it stays silent for a few
+    /// seconds, the connection is closed the same way as when the network reports an error.
+    pub fn probe(&self, dc_id: i32) -> bool {
+        self.0.send(Request::Probe { dc_id }).is_ok()
     }
 
     /// Communicate with the running [`SenderPoolRunner`] instance
@@ -332,7 +347,7 @@ impl SenderPoolRunner {
         match request {
             Request::Invoke { dc_id, body, tx } => {
                 let known = self.connections.iter().find(|c| c.dc_id == dc_id);
-                let rpc = Rpc { body, tx };
+                let rpc = Command::Invoke(Rpc { body, tx });
                 let unsent = match known {
                     Some(connection) => connection.rpc_tx.send(rpc).err().map(|e| e.0),
                     None => Some(rpc),
@@ -376,6 +391,12 @@ impl SenderPoolRunner {
                 });
                 ControlFlow::Continue(())
             }
+            Request::Probe { dc_id } => {
+                if let Some(known) = self.connections.iter().find(|c| c.dc_id == dc_id) {
+                    let _ = known.rpc_tx.send(Command::Probe);
+                }
+                ControlFlow::Continue(())
+            }
             Request::Quit => ControlFlow::Break(()),
         }
     }
@@ -389,7 +410,7 @@ impl SenderPoolRunner {
             connection_params: Arc::clone(&self.connection_params),
         };
         let updates = self.updates_tx.clone();
-        let (rpc_tx, mut rpc_rx) = mpsc::unbounded_channel::<Rpc>();
+        let (rpc_tx, mut rpc_rx) = mpsc::unbounded_channel::<Command>();
         let abort_handle = self.connection_pool.spawn(async move {
             let connected = timeout(CONNECT_TIMEOUT, connector.connect(dc_id)).await;
             let error = match connected {
@@ -399,8 +420,10 @@ impl SenderPoolRunner {
             };
             warn!("connecting to datacenter {dc_id}: {error}");
             rpc_rx.close();
-            while let Ok(rpc) = rpc_rx.try_recv() {
-                let _ = rpc.tx.send(Err(same(&error)));
+            while let Ok(command) = rpc_rx.try_recv() {
+                if let Command::Invoke(rpc) = command {
+                    let _ = rpc.tx.send(Err(same(&error)));
+                }
             }
             Ok(())
         });
@@ -563,7 +586,7 @@ impl Connector {
 
 async fn run_sender(
     mut sender: Sender<Box<dyn transport::Transport + Send>, grammers_mtproto::mtp::Encrypted>,
-    mut rpc_rx: mpsc::UnboundedReceiver<Rpc>,
+    mut rpc_rx: mpsc::UnboundedReceiver<Command>,
     updates: mpsc::Sender<UpdatesLike>,
     home_sender: bool,
 ) -> Result<(), ReadError> {
@@ -611,7 +634,8 @@ async fn run_sender(
                 },
             },
             rpc = rpc_rx.recv() => match rpc {
-                Some(rpc) => sender.enqueue_body(rpc.body, rpc.tx),
+                Some(Command::Invoke(rpc)) => sender.enqueue_body(rpc.body, rpc.tx),
+                Some(Command::Probe) => sender.probe(),
                 None => break Ok(()),
             },
         }
@@ -648,6 +672,7 @@ impl fmt::Debug for Request {
             Self::Disconnect { dc_id } => {
                 f.debug_struct("Disconnect").field("dc_id", dc_id).finish()
             }
+            Self::Probe { dc_id } => f.debug_struct("Probe").field("dc_id", dc_id).finish(),
             Self::Quit => write!(f, "Quit"),
         }
     }

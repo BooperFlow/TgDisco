@@ -155,6 +155,10 @@ impl Notifier {
         self.visible.store(visible, Relaxed);
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.visible.load(Relaxed)
+    }
+
     fn is_seen(&self, chat: Place) -> bool {
         self.visible.load(Relaxed) && *self.viewing.lock() == Some(chat)
     }

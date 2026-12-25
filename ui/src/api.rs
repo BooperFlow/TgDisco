@@ -50,6 +50,8 @@ extern "C" {
     /// Узкое окно: список и чат показываются по очереди.
     pub fn narrow() -> bool;
     pub fn focused() -> bool;
+    #[wasm_bindgen(js_name = followResize)]
+    pub fn follow_resize(list: &web_sys::Element);
     /// Нажатие начинает набор текста, а печатать его пока некуда.
     #[wasm_bindgen(js_name = startsTyping)]
     pub fn starts_typing(event: &web_sys::KeyboardEvent) -> bool;

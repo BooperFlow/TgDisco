@@ -137,7 +137,7 @@ pub fn run() {
                     if core.store.settings().system.tray && tray::has_host() {
                         api.prevent_close();
                         let _ = window.hide();
-                        core.notifier.set_visible(false);
+                        core.seen(false);
                     }
                 }
                 // Без главного окна оверлей держал бы приложение запущенным.

@@ -51,7 +51,7 @@ jobs:
       # Исправленные части grammers лежат отдельно от остального, и сами в проверки не попадают.
       - name: Проверить исправления grammers
         run: |
-          for part in mtproto session; do
+          for part in mtproto session mtsender; do
             CARGO_TARGET_DIR=target/vendor cargo test --lib --manifest-path "vendor/grammers-$part/Cargo.toml"
           done
       # На одном ядре соединение обгоняет библиотеку, и без страховки вход зависает.

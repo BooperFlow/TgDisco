@@ -106,6 +106,22 @@ export async function transferredFile(transfer) {
 
 export const narrow = () => matchMedia("(max-width: 720px)").matches;
 export const focused = () => document.hasFocus();
+/** Лента сдвигается вместе с полем ввода: иначе клавиатура закрывала бы последние сообщения. */
+export function followResize(list) {
+  let height = 0, top = 0, moved = 0;
+  list.addEventListener("scroll", () => {
+    top = list.scrollTop;
+    moved = performance.now();
+  }, { passive: true });
+  new ResizeObserver(() => {
+    const before = height;
+    height = list.clientHeight;
+    if (!before || !height) return;
+    if (height < before) list.scrollTop += before - height;
+    // Пока ленту листают, её место выбирает палец.
+    else if (performance.now() - moved > 600) list.scrollTop = top + before - height;
+  }).observe(list);
+}
 export function startsTyping(event) {
   const at = document.activeElement;
   if (at?.isContentEditable || at?.matches("input, textarea, select")) return false;

@@ -85,6 +85,18 @@ export default {
     assert.equal(await page.run(active), false);
     await page.key("body", "ф");
     assert.equal(await page.run(active), true);
+    // Поле выросло или открылась клавиатура: последнее сообщение остаётся на виду.
+    await page.run(`void Array.from({ length: 40 }, (_, n) => 900 + n).forEach((id) => mock.emit("new_message", { ...mock.message(mock.people[1], "ещё " + id, 0), id, chat_id: -1001, topic_id: 1 }))`);
+    const list = `document.querySelector(".messages")`;
+    const gap = `${list}.scrollHeight - ${list}.clientHeight - ${list}.scrollTop`;
+    await page.until(`${list}.innerText.includes("ещё 939") && ${gap} < 2`, "лента внизу");
+    const height = await page.run(`${list}.clientHeight`);
+    await page.run(`void (document.querySelector(".composer").style.paddingBottom = "300px")`);
+    await page.until(`${list}.clientHeight < ${height} - 200 && ${gap} < 2`, "низ виден и с клавиатурой");
+    await page.run(`void (${list}.scrollTop -= 200)`);
+    await new Promise((resume) => setTimeout(resume, 700));
+    await page.run(`void (document.querySelector(".composer").style.paddingBottom = "")`);
+    await page.until(`${list}.clientHeight === ${height} && Math.abs(${gap} - 200) < 2`, "и место чтения не сбилось");
     await page.type(".composer textarea", "недописано");
     await page.click(".message [aria-label='Ответить']");
     await page.key(".composer textarea", "Escape");
