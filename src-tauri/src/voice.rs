@@ -275,8 +275,11 @@ impl Voice {
         };
 
         call_trace::begin();
-        // Прошлый звонок в той же группе мог остаться после обрыва.
+        // Прошлый звонок в той же группе мог остаться после обрыва, а с ним и показ экрана.
+        self.audio.set_system_capture(None);
         let _ = self.calls.stop(room).await;
+        self.video.forget(FrameSource::OwnScreen);
+        self.video.forget(FrameSource::OwnCamera);
         let params = self.calls.create(room).await?;
         let ssrc = parse_ssrc(&params)?;
         let (connected, wait) = oneshot::channel();
@@ -349,8 +352,11 @@ impl Voice {
         let Some(generation) = self.generation() else { return };
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
+            // Изредка сервер отвечает «нет», хотя связь цела, а новый вход обрывает стрим.
+            // Поэтому переспрашиваем.
+            let mut missed = false;
             loop {
-                tokio::time::sleep(Duration::from_secs(15)).await;
+                tokio::time::sleep(Duration::from_secs(if missed { 3 } else { 15 })).await;
                 let Some(voice) = weak.upgrade() else { return };
                 if voice.generation() != Some(generation) {
                     return;
@@ -361,9 +367,19 @@ impl Voice {
                     return;
                 };
                 let Ok(telegram) = voice.telegram() else { return };
-                if let Ok(false) = telegram.still_in_call(&call, ssrc).await {
-                    voice.reconnect(generation);
-                    return;
+                match telegram.still_in_call(&call, ssrc).await {
+                    Ok(false) if missed => {
+                        tracing::warn!("сервер дважды не нашёл нас в канале, входим заново");
+                        voice.reconnect(generation);
+                        return;
+                    }
+                    Ok(present) => {
+                        if !present {
+                            tracing::warn!("сервер не нашёл нас в канале, переспрашиваем");
+                        }
+                        missed = !present;
+                    }
+                    Err(error) => tracing::debug!("проверка присутствия: {error:#}"),
                 }
             }
         });
@@ -795,6 +811,7 @@ impl Voice {
             }
         }
         if let Some(generation) = lost {
+            tracing::warn!("соединение с каналом пропало: {state:?}");
             self.reconnect(generation);
         }
     }

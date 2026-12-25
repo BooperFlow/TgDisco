@@ -291,7 +291,7 @@ fn control_loop(
                 platform::open_system(&shared, &commands, id)
             },
         )
-        .unwrap_or_else(|e| errors.push(format!("Не захватить звук компьютера: {e:#}")));
+        .unwrap_or_else(|e| errors.push(format!("Не захватить звук для стрима: {e:#}")));
         known = Some(devices);
 
         // Попытки повторяются каждые две секунды, но одну и ту же беду показываем редко.
