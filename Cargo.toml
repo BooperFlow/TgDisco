@@ -24,11 +24,12 @@ tauri = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 tracing = "0.1"
 
-# Исправления, без которых связь с Telegram ненадёжна: vendor/README.md.
+# Исправления, без которых связь с Telegram и окно Android ненадёжны: vendor/README.md.
 [patch.crates-io]
 grammers-mtproto = { path = "vendor/grammers-mtproto" }
 grammers-mtsender = { path = "vendor/grammers-mtsender" }
 grammers-session = { path = "vendor/grammers-session" }
+wry = { path = "vendor/wry" }
 
 [profile.dev]
 debug = "line-tables-only"
