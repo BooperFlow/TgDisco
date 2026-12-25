@@ -68,3 +68,8 @@ default-features = false
 
 [dependencies.tracing]
 version = "0.1.44"
+
+[dev-dependencies.tokio]
+version = "1.54.1"
+features = ["sync", "rt"]
+default-features = false
