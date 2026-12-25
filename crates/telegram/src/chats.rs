@@ -359,9 +359,11 @@ impl Telegram {
 
     /// `None` убирает реакцию.
     pub async fn react(&self, chat: i64, id: i32, emoji: Option<&str>) -> Result<()> {
-        let reaction = match emoji {
-            Some(emoji) => InputReactions::emoticon(emoji),
-            None => InputReactions::remove(),
+        let custom = emoji.and_then(Reaction::custom_id).and_then(|id| id.parse().ok());
+        let reaction = match (custom, emoji) {
+            (Some(id), _) => InputReactions::custom_emoji(id),
+            (None, Some(emoji)) => InputReactions::emoticon(emoji),
+            (None, None) => InputReactions::remove(),
         };
         self.client.send_reactions(self.peer(chat).await?, id, reaction).await?;
         Ok(())
@@ -835,6 +837,7 @@ fn convert_entity(entity: &E) -> Option<Entity> {
         E::TextUrl(e) => EntityKind::Link(e.url.clone()),
         // Адрес — сам текст, интерфейс возьмёт его оттуда.
         E::Url(_) => EntityKind::Link(String::new()),
+        E::CustomEmoji(e) => EntityKind::Emoji(e.document_id.to_string()),
         _ => return None,
     };
     Some(Entity {
@@ -972,13 +975,13 @@ fn reactions(raw: &tl::enums::MessageReactions) -> Vec<Reaction> {
     let tl::enums::MessageReactions::Reactions(raw) = raw;
     raw.results
         .iter()
-        .filter_map(|tl::enums::ReactionCount::Count(r)| match &r.reaction {
-            tl::enums::Reaction::Emoji(emoji) => Some(Reaction {
-                emoji: emoji.emoticon.clone(),
-                count: r.count,
-                mine: r.chosen_order.is_some(),
-            }),
-            _ => None,
+        .filter_map(|tl::enums::ReactionCount::Count(r)| {
+            let emoji = match &r.reaction {
+                tl::enums::Reaction::Emoji(emoji) => emoji.emoticon.clone(),
+                tl::enums::Reaction::CustomEmoji(emoji) => Reaction::custom(emoji.document_id),
+                _ => return None,
+            };
+            Some(Reaction { emoji, count: r.count, mine: r.chosen_order.is_some() })
         })
         .collect()
 }

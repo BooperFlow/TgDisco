@@ -2,9 +2,9 @@
 
 use tauri::ipc::Request;
 use tgd_shared::{
-    AccountNotifications, Audience, AuthState, Devices, GroupInfo, GroupMember, GroupPermissions,
-    Message, OwnProfile, PrivacyPeople, PrivacyRule, PrivacyTopic, Profile, ScopeRules, Security,
-    SecurityChange, Sticker, StickerSet, User,
+    AccountNotifications, Audience, AuthState, CustomEmoji, Devices, GroupInfo, GroupMember,
+    GroupPermissions, Message, OwnProfile, PrivacyPeople, PrivacyRule, PrivacyTopic, Profile,
+    ScopeRules, Security, SecurityChange, Sticker, StickerSet, User,
 };
 
 use crate::commands::{Answer, Shared, blocking, body, header, text};
@@ -208,6 +208,11 @@ pub async fn sticker_sets(core: Shared<'_>) -> Answer<Vec<StickerSet>> {
 #[tauri::command]
 pub async fn sticker_set(core: Shared<'_>, id: String) -> Answer<Vec<Sticker>> {
     core.telegram().map_err(text)?.sticker_set(&id).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn custom_emoji(core: Shared<'_>, ids: Vec<String>) -> Answer<Vec<CustomEmoji>> {
+    core.telegram().map_err(text)?.custom_emoji(&ids).await.map_err(text)
 }
 
 #[tauri::command]

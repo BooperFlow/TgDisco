@@ -355,6 +355,22 @@ export default {
     await page.until(`window.mock.calls.some(([n, a]) => n === "start_screen" && a.systemAudio === "mon")`, "звук включён переключателем");
   },
 
+  "эмодзи: из наборов Telegram в тексте и реакциях": async (page, assert) => {
+    await enter(page);
+    await page.run(`void mock.emit("new_message", mock.message(mock.people[1], "Смотри 🔥 и 🎉", 0, {
+      entities: [{ offset: 7, length: 2, kind: { k: "emoji", v: "9007199254740993" } }, { offset: 12, length: 2, kind: { k: "emoji", v: "9007199254740999" } }],
+      reactions: [{ emoji: "custom:9007199254740993", count: 3, mine: false }, { emoji: "👍", count: 1, mine: true }],
+    }))`);
+    const last = `[...document.querySelectorAll(".message")].at(-1)`;
+    await page.until(`${last}.querySelectorAll(".custom-emoji canvas").length === 2`, "анимация в тексте и в реакции");
+    await page.shot("custom-emoji");
+    assert.equal(await page.run(`window.mock.calls.filter(([n]) => n === "custom_emoji").length`), 1, "спрошено одним запросом");
+    assert.match(await page.run(`${last}.querySelector(".text").textContent`), /Смотри 🔥 и 🎉/);
+    assert.equal(await page.run(`getComputedStyle(${last}.querySelectorAll(".text .custom-emoji > span")[1]).opacity`), "1", "удалённый показан обычным");
+    await page.run(`void ${last}.querySelector(".reactions button").click()`);
+    await page.until(`window.mock.calls.some(([n, a]) => n === "react" && a.emoji === "custom:9007199254740993")`);
+  },
+
   "эмодзи: панель, поиск, подсказки и все реакции": async (page, assert) => {
     await enter(page);
     await page.click(".channel", "общий");

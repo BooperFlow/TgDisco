@@ -5,14 +5,14 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
 use tgd_shared::{
-    Attachment, AttachmentKind, DoubleClick, EntityKind, Message, PluginInfo, Span, User,
+    Attachment, AttachmentKind, DoubleClick, EntityKind, Message, PluginInfo, Reaction, Span, User,
     split_spans,
 };
 use wasm_bindgen::JsCast;
 use web_sys::{KeyboardEvent, MouseEvent};
 
 use crate::api::{self, PickedFile};
-use crate::emoji::{self, EmojiPanel};
+use crate::emoji::{self, CustomEmoji, EmojiPanel};
 use crate::media::{RoundVideo, Sound, StickerView, clock};
 use crate::menus::MuteItems;
 use crate::player::{self, PlayerBar};
@@ -463,7 +463,10 @@ fn MessageRow(row: Row, draft: Draft) -> impl IntoView {
                     <div class="reactions">
                         {message.reactions.iter().cloned().map(|r| view! {
                             <button class:mine=r.mine on:click=move |_| react(r.emoji.clone(), r.mine)>
-                                {r.emoji.clone()} " " {r.count}
+                                {match Reaction::custom_id(&r.emoji) {
+                                    Some(id) => view! { <CustomEmoji id=id.to_owned() text="🏷" /> }.into_any(),
+                                    None => r.emoji.clone().into_any(),
+                                }} " " {r.count}
                             </button>
                         }).collect_view()}
                     </div>
@@ -516,10 +519,25 @@ fn framed(kind: AttachmentKind) -> bool {
 
 /// Одно-три эмодзи без текста показываются крупно.
 fn is_big_emoji(text: &str) -> bool {
-    let text = text.trim();
-    !text.is_empty()
-        && text.chars().count() <= 6
-        && text.chars().all(|c| u32::from(c) > 0x2190 && !c.is_alphanumeric())
+    // Считаем половинками: флаг собран из двух букв, а семья склеена из нескольких людей.
+    let (mut halves, mut joined) = (0, false);
+    for c in text.trim().chars() {
+        match c {
+            '\u{200d}' => {
+                joined = true;
+                continue;
+            }
+            // Уточнения к предыдущему знаку: цветной вид, цвет кожи, части флагов вроде Шотландии.
+            '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e007f}' => {}
+            '\u{1f1e6}'..='\u{1f1ff}' => halves += 1,
+            c if u32::from(c) > 0x2190 && !c.is_alphanumeric() => {
+                halves += if joined { 0 } else { 2 }
+            }
+            _ => return false,
+        }
+        joined = false;
+    }
+    (1..=6).contains(&halves)
 }
 
 fn text_span(span: Span) -> AnyView {
@@ -532,6 +550,7 @@ fn text_span(span: Span) -> AnyView {
         EntityKind::Code => view! { <code>{inner}</code> }.into_any(),
         EntityKind::Pre => view! { <pre>{inner}</pre> }.into_any(),
         EntityKind::Quote => view! { <q>{inner}</q> }.into_any(),
+        EntityKind::Emoji(id) => view! { <CustomEmoji id text=text.clone() /> }.into_any(),
         EntityKind::Mention => view! { <span class="mention">{inner}</span> }.into_any(),
         EntityKind::Spoiler => {
             let open = RwSignal::new(false);
@@ -1165,6 +1184,8 @@ mod tests {
     fn only_lonely_emoji_are_big() {
         assert!(is_big_emoji("🔥"));
         assert!(is_big_emoji("❤️"));
+        assert!(is_big_emoji("👨‍👩‍👧‍👦👍🏽🇩🇪"));
+        assert!(!is_big_emoji("🔥🔥🔥🔥"));
         assert!(!is_big_emoji("да"));
         assert!(!is_big_emoji("!!!"));
         assert!(!is_big_emoji("🔥 огонь"));

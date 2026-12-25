@@ -259,6 +259,7 @@ pub fn run() {
             people::set_archived,
             people::sticker_sets,
             people::sticker_set,
+            people::custom_emoji,
             people::send_sticker,
             people::start_voice_note,
             people::cancel_voice_note,

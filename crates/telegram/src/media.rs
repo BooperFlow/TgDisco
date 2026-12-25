@@ -42,6 +42,10 @@ enum Key {
     Sticker {
         id: i64,
     },
+    /// Эмодзи из набора Telegram целиком, с движением.
+    Emoji {
+        id: i64,
+    },
 }
 
 impl Key {
@@ -54,6 +58,7 @@ impl Key {
             ("msg", chat, id) => Self::Message { chat: chat.parse().ok()?, id: id.parse().ok()? },
             ("frame", chat, id) => Self::Frame { chat: chat.parse().ok()?, id: id.parse().ok()? },
             ("sticker", id, "preview") => Self::Sticker { id: id.parse().ok()? },
+            ("emoji", id, "file") => Self::Emoji { id: id.parse().ok()? },
             _ => return None,
         };
         parts.next().is_none().then_some(key)
@@ -66,6 +71,7 @@ impl Key {
             Self::Message { chat, id } => format!("msg_{chat}_{id}"),
             Self::Frame { chat, id } => format!("frame_{chat}_{id}"),
             Self::Sticker { id } => format!("sticker_{id}"),
+            Self::Emoji { id } => format!("sticker_{id}_emoji"),
         }
     }
 }
@@ -121,6 +127,19 @@ impl Telegram {
                 let document = self.stickers.document(id)?;
                 let size = crate::stickers::preview_size(&document, 128).unwrap_or_default();
                 self.download(&thumbnail(document, size)).await?
+            }
+            Key::Emoji { id } => {
+                // Без размера уменьшенной картинки это сам файл.
+                let file =
+                    || -> Result<_> { Ok(thumbnail(self.stickers.document(id)?, String::new())) };
+                match self.download(&file()?).await {
+                    Ok(data) => data,
+                    // Ссылка на файл живёт пару часов — берём свежую.
+                    Err(_) => {
+                        self.learn_emoji(vec![id]).await?;
+                        self.download(&file()?).await?
+                    }
+                }
             }
         };
         keep(&path, &data).await;
@@ -307,7 +326,8 @@ mod tests {
         assert_eq!(Key::parse("msg:-1001:7"), Some(Key::Message { chat: -1001, id: 7 }));
         assert_eq!(Key::parse("frame:-1001:7"), Some(Key::Frame { chat: -1001, id: 7 }));
         assert_eq!(Key::parse("avatar:5:9"), Some(Key::Avatar { peer: 5, photo: 9 }));
-        for bad in ["", "msg:1", "msg:../../x:1", "avatar:1:2:3", "file:1:2"] {
+        assert_eq!(Key::parse("emoji:5:file"), Some(Key::Emoji { id: 5 }));
+        for bad in ["", "emoji:x:file", "msg:1", "msg:../../x:1", "avatar:1:2:3", "file:1:2"] {
             assert_eq!(Key::parse(bad), None, "{bad}");
         }
     }

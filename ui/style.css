@@ -398,6 +398,13 @@ time { font-size: inherit; }
 .play .glyph, .round-button .glyph { fill: currentColor; }
 .length { position: absolute; left: 8px; top: 8px; background: #0009; color: #fff; border-radius: 9px; padding: 1px 8px; font-size: .76rem; }
 .sticker { width: min(190px, 60vw); aspect-ratio: 1; display: grid; place-items: center; }
+.custom-emoji { position: relative; display: inline-block; min-width: 1.3em; }
+.custom-emoji > i { position: absolute; left: 50%; top: 50%; width: 1.35em; height: 1.35em; translate: -50% -50%; }
+.custom-emoji > i > * { display: block; width: 100% !important; height: 100% !important; object-fit: contain; }
+/* Прозрачный, а не скрытый: так он копируется вместе с текстом. */
+.custom-emoji:has(> i > *) > span { opacity: 0; }
+.custom-emoji.mono > i { filter: brightness(0) invert(1); }
+:root[data-theme=light] .custom-emoji.mono > i { filter: brightness(0); }
 .sticker > * { max-width: 100%; max-height: 100%; }
 
 .player-strip { position: relative; display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: var(--side); border-bottom: 1px solid var(--line); flex: none; }

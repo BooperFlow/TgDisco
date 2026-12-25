@@ -161,6 +161,32 @@ fn cells<'a>(list: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     .collect()
 }
 
+/// Эмодзи из набора Telegram. Пока картинка не готова или её нет, виден обычный.
+#[component]
+pub fn CustomEmoji(id: String, #[prop(into)] text: String) -> impl IntoView {
+    let app = app();
+    app.learn_emoji(&id);
+    let host = NodeRef::<leptos::html::I>::new();
+    let known = id.clone();
+    let kind = Memo::new(move |_| app.emoji.with(|emoji| emoji.get(&known).cloned()));
+    let key = format!("emoji:{id}:file");
+    Effect::new(move |_| {
+        let (Some(host), Some(kind)) = (host.get(), kind.get()) else { return };
+        let stop = StoredValue::new_local(api::show_sticker(&host, &key, &kind.mime, || {}));
+        on_cleanup(move || {
+            stop.with_value(|stop| {
+                let _ = stop.call0(&wasm_bindgen::JsValue::NULL);
+            });
+        });
+    });
+    view! {
+        <span class="custom-emoji" class:mono=move || kind.with(|k| k.as_ref().is_some_and(|k| k.mono))>
+            <span>{text}</span>
+            <i node_ref=host></i>
+        </span>
+    }
+}
+
 /// Панель эмодзи: недавние, все разделы подряд и поиск сверху.
 #[component]
 pub fn EmojiPanel(on_pick: impl Fn(&str) + Copy + Send + Sync + 'static) -> impl IntoView {

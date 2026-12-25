@@ -1,5 +1,6 @@
 //! Состояние интерфейса и реакция на события бэкенда.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -192,6 +193,10 @@ pub struct App {
     unsaved: RwSignal<u32>,
     reloading: RwSignal<bool>,
     counter: RwSignal<u64>,
+    /// Эмодзи из наборов Telegram, о которых уже известно, чем их рисовать.
+    pub emoji: RwSignal<HashMap<String, CustomEmoji>>,
+    /// Те, о которых спросили, и те, о которых спросим через мгновение, все разом.
+    emoji_asked: StoredValue<(HashSet<String>, Vec<String>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -248,6 +253,8 @@ impl App {
             unsaved: RwSignal::new(0),
             reloading: RwSignal::new(false),
             counter: RwSignal::new(0),
+            emoji: RwSignal::default(),
+            emoji_asked: StoredValue::default(),
         }
     }
 
@@ -320,6 +327,40 @@ impl App {
                 Err(error) => self.toast(true, error),
             }
         });
+    }
+
+    /// Узнаёт, чем нарисован эмодзи из набора. В чате их бывают десятки, поэтому спрашиваем пачкой.
+    pub fn learn_emoji(self, id: &str) {
+        let first = self.emoji_asked.try_update_value(|(asked, waiting)| {
+            if !asked.insert(id.to_owned()) {
+                return false;
+            }
+            waiting.push(id.to_owned());
+            waiting.len() == 1
+        });
+        if first != Some(true) {
+            return;
+        }
+        let ask = move || {
+            let ids = self.emoji_asked.try_update_value(|(_, waiting)| std::mem::take(waiting));
+            let ids = ids.unwrap_or_default();
+            spawn_local(async move {
+                match api::call::<Vec<CustomEmoji>>("custom_emoji", json!({ "ids": ids })).await {
+                    Ok(found) => {
+                        self.emoji.update(|known| {
+                            known.extend(found.into_iter().map(|emoji| (emoji.id.clone(), emoji)));
+                        });
+                    }
+                    // Без них виден обычный эмодзи, поэтому не жалуемся, а спросим в другой раз.
+                    Err(_) => self.emoji_asked.update_value(|(asked, _)| {
+                        ids.iter().for_each(|id| {
+                            asked.remove(id);
+                        });
+                    }),
+                }
+            });
+        };
+        set_timeout(ask, Duration::from_millis(40));
     }
 
     /// Команда, от которой нужен только успех; ошибка появится всплывающим сообщением.

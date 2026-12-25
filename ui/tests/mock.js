@@ -166,7 +166,7 @@
     members: () => people,
     history: ({ chatId, topicId, before }) => (before ? [] : history.map((m) => ({ ...m, chat_id: chatId, topic_id: topicId }))),
     send_text: ({ chatId, topicId, content }) => message(me, content, 0, { chat_id: chatId, topic_id: topicId }),
-    media: ({ key }) => key === "voice" ? tone() : key === "tgs" ? lottie() : key === "broken-tgs" ? new Uint8Array([1, 2, 3]) : new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><rect width="640" height="360" fill="#35606b"/><circle cx="480" cy="110" r="46" fill="#ffd27a"/><path d="M0 360L200 150 330 280 430 200 640 360z" fill="#17343c"/></svg>`),
+    media: ({ key }) => key === "voice" ? tone() : key === "tgs" || key.startsWith("emoji:") ? lottie() : key === "broken-tgs" ? new Uint8Array([1, 2, 3]) : new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><rect width="640" height="360" fill="#35606b"/><circle cx="480" cy="110" r="46" fill="#ffd27a"/><path d="M0 360L200 150 330 280 430 200 640 360z" fill="#17343c"/></svg>`),
     join_voice: ({ serverId, topicId, name }) => {
       setVoice({ status: "connecting", server_id: serverId, topic_id: topicId, room_id: -1001, channel_name: name });
       const person = (user, more = {}) => ({ user, me: user.id === 1, muted: false, camera: null, screen: null, ...more });
@@ -225,6 +225,8 @@
     blocked_people: () => [people[3]],
     background_allowed: () => true,
     sticker_sets: () => [{ id: "recent", title: "Недавние", count: 0 }, { id: "favorite", title: "Избранные", count: 0 }, { id: "77", title: "Коты", count: 24 }],
+    // Второго эмодзи «больше нет»: на его месте остаётся обычный.
+    custom_emoji: ({ ids }) => ids.filter((id) => id !== "9007199254740999").map((id) => ({ id, mime: "application/x-tgsticker", mono: false })),
     sticker_set: ({ id }) => (id === "77" ? Array.from({ length: 24 }, (_, i) => ({ id: `90071992547409${i + 10}`, emoji: "🐱", preview: `sticker:${i}:preview` })) : []),
     send_sticker: ({ chatId, topicId }) => message(me, "", 0, { chat_id: chatId, topic_id: topicId, attachment: { kind: "sticker", name: "🐱", mime: "application/x-tgsticker", size: 9000, width: 180, height: 180, key: "tgs" } }),
     start_voice_note: () => null,

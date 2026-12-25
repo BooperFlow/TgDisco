@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use grammers_client::message::InputMessage;
 use grammers_tl_types as tl;
 use parking_lot::Mutex;
-use tgd_shared::{Message, Sticker, StickerSet};
+use tgd_shared::{CustomEmoji, Message, Sticker, StickerSet};
 
 use crate::Telegram;
 
@@ -108,6 +108,42 @@ impl Telegram {
             }
         };
         Ok(self.stickers.keep(documents))
+    }
+
+    /// Чем нарисованы эмодзи из наборов. Удалённых в ответе нет.
+    pub async fn custom_emoji(&self, ids: &[String]) -> Result<Vec<CustomEmoji>> {
+        // Больше двухсот за раз Telegram не отдаёт.
+        let ids: Vec<i64> = ids.iter().filter_map(|id| id.parse().ok()).take(200).collect();
+        let missing: Vec<i64> = {
+            let known = self.stickers.documents.lock();
+            ids.iter().copied().filter(|id| !known.contains_key(id)).collect()
+        };
+        if !missing.is_empty() {
+            self.learn_emoji(missing).await?;
+        }
+        let known = self.stickers.documents.lock();
+        let found = ids.iter().filter_map(|id| known.get(id)).map(|document| {
+            CustomEmoji {
+            id: document.id.to_string(),
+            mime: document.mime_type.clone(),
+            mono: document.attributes.iter().any(|attribute| {
+                matches!(attribute, tl::enums::DocumentAttribute::CustomEmoji(e) if e.text_color)
+            }),
+        }
+        });
+        Ok(found.collect())
+    }
+
+    /// Запоминает файлы эмодзи: без ключа и свежей ссылки их не скачать.
+    pub(crate) async fn learn_emoji(&self, document_id: Vec<i64>) -> Result<()> {
+        let request = tl::functions::messages::GetCustomEmojiDocuments { document_id };
+        let found = self.client.invoke(&request).await?;
+        let mut documents = self.stickers.documents.lock();
+        documents.extend(found.into_iter().filter_map(|document| match document {
+            tl::enums::Document::Document(document) => Some((document.id, document)),
+            tl::enums::Document::Empty(_) => None,
+        }));
+        Ok(())
     }
 
     pub async fn send_sticker(

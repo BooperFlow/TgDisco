@@ -137,9 +137,24 @@ pub struct ReplyPreview {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reaction {
+    /// Обычный эмодзи или [`Reaction::custom`].
     pub emoji: String,
     pub count: i32,
     pub mine: bool,
+}
+
+impl Reaction {
+    const CUSTOM: &str = "custom:";
+
+    /// Реакция эмодзи из набора Telegram.
+    pub fn custom(id: i64) -> String {
+        format!("{}{id}", Self::CUSTOM)
+    }
+
+    /// Номер такого эмодзи, если реакция не обычная.
+    pub fn custom_id(emoji: &str) -> Option<&str> {
+        emoji.strip_prefix(Self::CUSTOM).filter(|id| id.parse::<i64>().is_ok())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +215,8 @@ pub enum EntityKind {
     Quote,
     Mention,
     Link(String),
+    /// Эмодзи из набора Telegram; номер строкой, потому что число в JavaScript не помещается.
+    Emoji(String),
 }
 
 /// Кусок текста с наложенным форматированием — готов к отрисовке.

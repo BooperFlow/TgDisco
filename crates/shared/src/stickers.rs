@@ -9,6 +9,15 @@ pub struct Sticker {
     pub preview: String,
 }
 
+/// Чем нарисован эмодзи из набора Telegram. Файл отдаёт команда `media` по ключу `emoji:<id>:file`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomEmoji {
+    pub id: String,
+    pub mime: String,
+    /// Одноцветный: красить его надо под текст.
+    pub mono: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StickerSet {
     pub id: String,

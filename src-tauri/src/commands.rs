@@ -444,7 +444,7 @@ pub async fn set_fullscreen(window: tauri::WebviewWindow, on: bool, wide: bool) 
     #[cfg(not(target_os = "android"))]
     {
         let _ = wide;
-        window.set_fullscreen(on).map_err(text)
+        window.set_fullscreen(on).map_err(|error| text(error.into()))
     }
 }
 
