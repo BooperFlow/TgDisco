@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tgd_shared::{Overview, Settings};
+use tgd_shared::{Overview, Settings, User};
 use tgd_telegram::ApiCredentials;
 
 pub struct Store {
@@ -66,17 +66,26 @@ impl Store {
 
     /// Список чатов с прошлого раза, если он принадлежит этому человеку.
     pub fn chats(&self, owner: i64) -> Option<Overview> {
-        let known: KnownChats =
-            serde_json::from_slice(&std::fs::read(self.chats_path()).ok()?).ok()?;
-        (known.owner == owner).then_some(known.overview)
+        self.known().filter(|known| known.owner == owner).map(|known| known.overview)
     }
 
-    pub fn save_chats(&self, owner: i64, overview: &Overview) -> Result<()> {
+    /// Кто пользовался приложением в прошлый раз и какие у него были чаты.
+    pub fn last_time(&self) -> Option<(User, Overview)> {
+        let known = self.known()?;
+        Some((known.me.filter(|me| me.id == known.owner)?, known.overview))
+    }
+
+    fn known(&self) -> Option<KnownChats> {
+        serde_json::from_slice(&std::fs::read(self.chats_path()).ok()?).ok()
+    }
+
+    pub fn save_chats(&self, me: &User, overview: &Overview) -> Result<()> {
         let mut overview = overview.clone();
         // Это верно считаные минуты, а показанное завтра обмануло бы.
         overview.servers.iter_mut().for_each(|server| server.call_active = false);
         overview.directs.iter_mut().for_each(|direct| direct.user.online = false);
-        let data = serde_json::to_vec(&KnownChats { owner, overview })?;
+        let me = User { online: false, ..me.clone() };
+        let data = serde_json::to_vec(&KnownChats { owner: me.id, me: Some(me), overview })?;
         // Список перечитывают часто, а меняется он не всегда: память телефона бережём.
         if std::fs::read(self.chats_path()).is_ok_and(|old| old == data) {
             return Ok(());
@@ -96,6 +105,8 @@ impl Store {
 #[derive(Serialize, Deserialize)]
 struct KnownChats {
     owner: i64,
+    #[serde(default)]
+    me: Option<User>,
     overview: Overview,
 }
 
@@ -139,13 +150,29 @@ mod tests {
             call_active: true,
             muted: false,
             archived: false,
+            last_id: 7,
+        };
+        let me = User {
+            id: 1,
+            name: "Аня".into(),
+            username: None,
+            online: true,
+            bot: false,
+            avatar: None,
         };
         let overview = Overview { servers: vec![server], directs: Vec::new() };
-        store.save_chats(1, &overview).unwrap();
+        store.save_chats(&me, &overview).unwrap();
 
         let known = Store::open(folder.clone()).chats(1).unwrap();
         assert_eq!((known.servers[0].unread, known.servers[0].call_active), (4, false));
         assert_eq!(store.chats(2), None, "другому аккаунту список не показываем");
+        let (owner, _) = store.last_time().unwrap();
+        assert_eq!((owner.id, owner.online), (1, false));
+        // Прежние версии не записывали, кто владелец: тогда ждём ответа Telegram.
+        let old = r#"{"owner":1,"overview":{"servers":[],"directs":[]}}"#;
+        std::fs::write(folder.join("chats.json"), old).unwrap();
+        assert!(store.last_time().is_none() && store.chats(1).is_some());
+        store.save_chats(&me, &overview).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

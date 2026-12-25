@@ -16,6 +16,7 @@ mod security;
 mod stickers;
 mod updates;
 
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,13 +29,13 @@ use grammers_session::Session;
 use grammers_session::storages::SqliteSession;
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use grammers_tl_types as tl;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use tgd_shared::{AppEvent, ProxySettings};
 
 pub use auth::{ApiCredentials, QrStep};
 pub use calls::{CallHandle, CallParticipant, JoinedCall, RemoteVideo, StreamPart};
 pub use chats::preview;
-pub use error::explain;
+pub use error::{explain, is_refusal};
 pub use markup::parse as parse_markup;
 pub use notify::Attention;
 pub use updates::CallSignal;
@@ -56,6 +57,9 @@ pub struct Telegram {
     login: tokio::sync::Mutex<auth::LoginProgress>,
     call_cache: Mutex<calls::CallCache>,
     rules: notify::Rules,
+    link: updates::Link,
+    /// Чаты, которые уже есть в списке интерфейса.
+    listed: RwLock<HashSet<i64>>,
     stickers: stickers::Shelf,
     /// Десятки аватаров сразу Telegram отклоняет, поэтому загрузки ждут очереди.
     downloads: tokio::sync::Semaphore,
@@ -99,6 +103,7 @@ impl Telegram {
         };
         let SenderPool { runner, handle, updates } =
             SenderPool::with_configuration(session.clone(), api.id, params);
+        let (link, updates) = updates::Link::new(handle.thin.clone(), updates);
         let client = Client::new(handle);
         let runner = tokio::spawn(async move {
             runner.run().await;
@@ -115,6 +120,8 @@ impl Telegram {
             login: Default::default(),
             call_cache: Default::default(),
             rules: Default::default(),
+            link,
+            listed: Default::default(),
             stickers: Default::default(),
             downloads: tokio::sync::Semaphore::new(3),
             streams: Default::default(),

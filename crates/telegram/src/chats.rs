@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use grammers_client::media::{Attribute, Media};
 use grammers_client::message::{InputMessage, InputReactions};
 use grammers_client::peer::Peer;
-use grammers_session::types::{PeerId, PeerKind};
+use grammers_session::types::{ChannelState, PeerId, PeerKind};
 use grammers_tl_types as tl;
 use tgd_shared::{
     Attachment, AttachmentKind, DirectChat, Entity, EntityKind, Message, Overview, Reaction,
@@ -29,16 +29,17 @@ const ARCHIVE: i32 = 1;
 impl Telegram {
     pub async fn overview(&self) -> Result<Overview> {
         let mut overview = Overview::default();
+        let mut channels = Vec::new();
         let mut dialogs = self.client.iter_dialogs().limit(DIALOG_LIMIT);
         while let Some(dialog) = dialogs.next().await? {
             let card = self.directory.remember_peer(&dialog.peer);
-            let (unread, mentions, archived) = match &dialog.raw {
-                tl::enums::Dialog::Dialog(raw) => {
-                    self.rules.note(card.id, None, &raw.notify_settings);
-                    (raw.unread_count, raw.unread_mentions_count, raw.folder_id == Some(ARCHIVE))
-                }
-                _ => (0, 0, false),
-            };
+            let tl::enums::Dialog::Dialog(raw) = &dialog.raw else { continue };
+            self.rules.note(card.id, None, &raw.notify_settings);
+            let (unread, mentions) = (raw.unread_count, raw.unread_mentions_count);
+            let archived = raw.folder_id == Some(ARCHIVE);
+            if let Peer::Channel(_) = &dialog.peer {
+                self.rules.note_broadcast(card.id);
+            }
             match &dialog.peer {
                 Peer::User(user) if !user.is_self() && !user.deleted() => {
                     let last = dialog.last_message.as_ref().map(|m| self.convert(&m.raw));
@@ -49,9 +50,15 @@ impl Telegram {
                         last_message: last.map(|m| preview(&m)).unwrap_or_default(),
                         muted: self.is_muted(dialog_id(dialog.peer.id()), None),
                         archived,
+                        last_id: raw.top_message,
+                        pinned: raw.pinned,
                     });
                 }
                 Peer::Group(group) if !rooms::is_room_title(&card.name) => {
+                    if let (PeerKind::Channel, Some(pts)) = (dialog.peer.id().kind(), raw.pts) {
+                        let id = dialog.peer.id().bare_id_unchecked();
+                        channels.push(ChannelState { id, pts });
+                    }
                     if let Some(facts) = GroupFacts::of(&group.raw) {
                         overview.servers.push(Server {
                             id: card.id,
@@ -64,13 +71,34 @@ impl Telegram {
                             call_active: facts.call_active,
                             muted: self.is_muted(dialog_id(dialog.peer.id()), None),
                             archived,
+                            last_id: raw.top_message,
                         });
                     }
                 }
                 _ => {}
             }
         }
+        let ids = overview.directs.iter().map(|d| d.id);
+        self.listed.write().extend(ids.chain(overview.servers.iter().map(|s| s.id)));
+        self.know_channels(channels);
         Ok(overview)
+    }
+
+    /// Имена и аватары с прошлого раза: пока свежих нет, уведомлениям хватит и их.
+    pub fn recall(&self, me: &User, known: &Overview) {
+        self.directory.set_me(me.id);
+        self.directory.recall(me.clone());
+        known.directs.iter().for_each(|direct| self.directory.recall(direct.user.clone()));
+        for server in &known.servers {
+            self.directory.recall(User {
+                id: server.id,
+                name: server.title.clone(),
+                username: None,
+                online: false,
+                bot: false,
+                avatar: server.avatar.clone(),
+            });
+        }
     }
 
     pub async fn channels(&self, server_id: i64) -> Result<ServerChannels> {
@@ -380,7 +408,24 @@ impl Telegram {
                     })
                     .await?;
             }
-            None => self.client.mark_as_read(self.peer(chat).await?).await?,
+            // Только до показанного: пришедшее следом человек ещё не видел.
+            None => match self.input_peer(chat).await? {
+                tl::enums::InputPeer::Channel(peer) => {
+                    let channel = tl::types::InputChannel {
+                        channel_id: peer.channel_id,
+                        access_hash: peer.access_hash,
+                    };
+                    let request = tl::functions::channels::ReadHistory {
+                        channel: channel.into(),
+                        max_id: up_to,
+                    };
+                    self.client.invoke(&request).await?;
+                }
+                peer => {
+                    let request = tl::functions::messages::ReadHistory { peer, max_id: up_to };
+                    self.client.invoke(&request).await?;
+                }
+            },
         }
         Ok(())
     }

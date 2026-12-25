@@ -171,7 +171,7 @@ impl Telegram {
         })
     }
 
-    fn is_shown(&self, chat: i64) -> bool {
+    pub(crate) fn is_shown(&self, chat: i64) -> bool {
         !self.rules.broadcasts.read().contains(&chat)
             && !(chat < 0 && crate::rooms::is_room_title(&self.directory.get(chat).name))
     }

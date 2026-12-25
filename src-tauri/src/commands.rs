@@ -136,6 +136,11 @@ pub async fn known_overview(core: Shared<'_>) -> Answer<Option<Overview>> {
 }
 
 #[tauri::command]
+pub async fn linked(core: Shared<'_>) -> Answer<bool> {
+    Ok(core.linked())
+}
+
+#[tauri::command]
 pub async fn overview(core: Shared<'_>) -> Answer<Overview> {
     let telegram = core.telegram().map_err(text)?;
     let overview = telegram.overview().await.map_err(text)?;

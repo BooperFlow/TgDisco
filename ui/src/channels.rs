@@ -22,6 +22,9 @@ pub fn Sidebar() -> impl IntoView {
             </div>
             <CrashBar />
             <UpdateBar />
+            <Show when=move || !app.link.get()>
+                <p class="link-state" role="status">"Соединяемся с Telegram…"</p>
+            </Show>
             <VoiceBar />
             <UserBar />
         </aside>

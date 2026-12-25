@@ -47,6 +47,9 @@ pub struct Server {
     /// Архив Telegram: общий для всех устройств.
     #[serde(default)]
     pub archived: bool,
+    /// Номер последнего сообщения: по нему видно, учтено ли новое в счётчике.
+    #[serde(default)]
+    pub last_id: i32,
 }
 
 /// Личный диалог.
@@ -60,6 +63,11 @@ pub struct DirectChat {
     pub muted: bool,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub last_id: i32,
+    /// Закреплён вверху списка.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

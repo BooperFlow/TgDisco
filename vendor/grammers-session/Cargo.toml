@@ -1,0 +1,70 @@
+# Копия grammers с исправлениями TgDisco, список правок: vendor/README.md
+
+[package]
+edition = "2024"
+name = "grammers-session"
+version = "0.12.0"
+authors = ["Lonami Exo <totufals@hotmail.com>"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = """
+Different session storages for Telegram data.
+"""
+homepage = "https://codeberg.org/Lonami/grammers"
+documentation = "https://docs.rs/grammers-session"
+readme = "README.md"
+keywords = [
+    "telegram",
+    "tl",
+]
+categories = []
+license = "MIT OR Apache-2.0"
+repository = "https://codeberg.org/Lonami/grammers"
+resolver = "2"
+
+[features]
+default = ["sqlite-storage"]
+serde = [
+    "dep:serde",
+    "dep:serde_with",
+]
+sqlite-storage = [
+    "dep:libsql",
+    "dep:tokio",
+]
+
+[lib]
+name = "grammers_session"
+path = "src/lib.rs"
+
+[dependencies.grammers-tl-types]
+version = "0.12.0"
+
+[dependencies.libsql]
+version = "0.10.0"
+features = ["core"]
+optional = true
+default-features = false
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+optional = true
+
+[dependencies.serde_with]
+version = "3"
+features = ["hex"]
+optional = true
+
+[dependencies.tokio]
+version = "1.54.1"
+features = ["sync"]
+optional = true
+default-features = false
+
+[dependencies.tracing]
+version = "0.1.44"

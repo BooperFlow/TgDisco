@@ -5,6 +5,7 @@ use grammers_client::client::{LoginToken, PasswordToken};
 use grammers_client::peer::Peer;
 use grammers_mtsender::InvocationError;
 use grammers_session::Session;
+use grammers_session::types::{PeerId, PeerInfo};
 use grammers_tl_types as tl;
 use serde::{Deserialize, Serialize};
 use tgd_shared::{AuthState, User};
@@ -166,6 +167,14 @@ impl Telegram {
 
     async fn ready(&self) -> Result<AuthState> {
         Ok(AuthState::Ready { me: self.load_me().await? })
+    }
+
+    /// Чей вход сохранён в файле сессии; саму его годность знает только Telegram.
+    pub async fn saved_owner(&self) -> Option<i64> {
+        match self.session.peer(PeerId::self_user()).await {
+            Ok(Some(PeerInfo::User { id, .. })) => Some(id),
+            _ => None,
+        }
     }
 
     async fn load_me(&self) -> Result<User> {

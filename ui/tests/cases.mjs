@@ -76,6 +76,53 @@ export default {
     assert.equal((await page.called("edit_message"))[0].content, "исправлено");
   },
 
+  "чат: поле ввода активно само, Esc сворачивает чат, черновик цел": async (page, assert) => {
+    const active = `document.activeElement === document.querySelector(".composer textarea")`;
+    await enter(page);
+    await page.until(active, "поле активно сразу после открытия");
+    // Щёлкнули мимо и начали печатать: первая же буква возвращает в поле.
+    await page.run(`document.activeElement.blur()`);
+    assert.equal(await page.run(active), false);
+    await page.key("body", "ф");
+    assert.equal(await page.run(active), true);
+    await page.type(".composer textarea", "недописано");
+    await page.click(".message [aria-label='Ответить']");
+    await page.key(".composer textarea", "Escape");
+    await page.until(`!document.querySelector(".context")`);
+    assert.equal(await page.run(`!!document.querySelector(".composer")`), true, "первое нажатие отменяет ответ");
+    await page.key(".composer textarea", "Escape");
+    await page.until(`!document.querySelector(".composer")`, "второе сворачивает чат");
+    await page.click(".channel");
+    await page.until(`document.querySelector(".composer textarea")?.value === "недописано"`, "черновик");
+    // Окно поверх чата закрывается первым, и поле снова активно.
+    await page.click(".user-card");
+    await page.until(`!!document.querySelector(".dialog")`);
+    await page.key("body", "Escape");
+    await page.until(`!document.querySelector(".dialog")`);
+    assert.equal(await page.run(`!!document.querySelector(".composer")`), true);
+    await page.until(active, "поле активно после окна");
+  },
+
+  "личные: свежий диалог поднимается, счётчик не врёт, обрыв связи виден": async (page, assert) => {
+    await page.open("?nolink");
+    await page.until(`document.querySelector(".link-state")?.innerText.includes("Соединяемся")`, "строка о связи");
+    await page.until(`getComputedStyle(document.querySelector(".link-state")).opacity === "1"`, "строка проступила");
+    await page.shot("link-lost");
+    const rows = `[...document.querySelectorAll(".sidebar .direct")].map((e) => e.innerText.replace(/\\s+/g, " ").trim())`;
+    await page.until(`${rows}.length === 2`);
+    const fresh = `void mock.emit("new_message", { ...mock.message(mock.people[3], "проснулся", 0), id: 7, chat_id: 4, topic_id: null })`;
+    await page.run(fresh);
+    await page.until(`${rows}[0].includes("проснулся")`, "диалог поднялся");
+    // Повтор того же сообщения после обрыва не считается вторым.
+    await page.run(fresh);
+    await page.run(`void mock.emit("new_message", { ...mock.message(mock.people[0], "сам ответил", 0), id: 8, chat_id: 2, topic_id: null, outgoing: true })`);
+    await page.until(`${rows}[0].includes("сам ответил")`, "свой ответ тоже поднимает");
+    const [, other] = await page.run(rows);
+    assert.match(other, /проснулся 1$/);
+    await page.run(`void mock.emit("link", true)`);
+    await page.until(`!document.querySelector(".link-state")`);
+  },
+
   "плеер Android: звук вне страницы, видео в своём окне": async (page, assert) => {
     await page.open("?phone");
     await page.click(".rail-item:not(.home)");

@@ -144,7 +144,7 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
                 tauri::WindowEvent::Focused(focused) => {
                     if let Some(core) = window.try_state::<Arc<Core>>() {
-                        core.notifier.set_visible(*focused);
+                        core.seen(*focused);
                     }
                 }
                 _ => {}
@@ -163,6 +163,7 @@ pub fn run() {
             commands::qr_login,
             commands::log_out,
             commands::known_overview,
+            commands::linked,
             commands::overview,
             commands::channels,
             commands::voice_presence,

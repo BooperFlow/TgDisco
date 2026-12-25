@@ -17,11 +17,8 @@ use crate::widgets::{Icon, IconButton, Toggle};
 pub fn Dialogs() -> impl IntoView {
     let app = app();
     let _ = window_event_listener(ev::keydown, move |event| {
-        if event.key() == "Escape"
-            && !app.close_menu()
-            && app.dialog.with_untracked(Option::is_some)
-        {
-            app.dialog.set(None);
+        if event.key() == "Escape" && !event.default_prevented() {
+            app.close_top();
         }
     });
     move || {

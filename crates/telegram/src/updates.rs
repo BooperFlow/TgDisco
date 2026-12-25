@@ -1,12 +1,19 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
+use anyhow::Result;
 use grammers_client::peer::Peer;
-use grammers_mtsender::UpdatesConfiguration;
-use grammers_session::types::PeerId;
+use grammers_mtsender::{InvocationError, SenderPoolHandle, UpdatesConfiguration};
+use grammers_session::Session;
+use grammers_session::types::{ChannelState, PeerId};
 use grammers_session::updates::UpdatesLike;
 use grammers_tl_types as tl;
+use parking_lot::Mutex;
 use tgd_shared::AppEvent;
 use tokio::sync::mpsc;
+use tokio::time::{sleep, timeout};
 
 use crate::calls::{CallHandle, CallParticipant};
 use crate::directory::is_online;
@@ -35,6 +42,68 @@ fn changes_channels(message: &tl::enums::Message) -> Option<i64> {
     }
 }
 
+/// Сколько последних номеров помнить в каждом чате, чтобы не принять одно сообщение дважды.
+const REMEMBERED: usize = 64;
+/// Ответа на вопрос «ты здесь?» дольше не ждём: значит, соединение мертво.
+const ALIVE_WITHIN: Duration = Duration::from_secs(6);
+const CHECK_EVERY: Duration = Duration::from_secs(20);
+/// Обрыв короче этого человеку не показываем.
+const BLINK: Duration = Duration::from_secs(2);
+const RETRY: Duration = Duration::from_secs(3);
+const NAME_WAIT: Duration = Duration::from_secs(4);
+
+/// Соединение с Telegram: замечает обрывы и пропускает через себя обновления.
+pub(crate) struct Link {
+    pool: SenderPoolHandle,
+    feed: mpsc::Sender<UpdatesLike>,
+    lost: Arc<AtomicBool>,
+    checked: Mutex<Instant>,
+    recent: Mutex<HashMap<i64, VecDeque<i32>>>,
+}
+
+impl Link {
+    pub fn new(
+        pool: SenderPoolHandle,
+        mut updates: mpsc::Receiver<UpdatesLike>,
+    ) -> (Self, mpsc::Receiver<UpdatesLike>) {
+        let (feed, relayed) = mpsc::channel(256);
+        let lost = Arc::new(AtomicBool::new(false));
+        let (out, broken) = (feed.clone(), lost.clone());
+        tokio::spawn(async move {
+            while let Some(update) = updates.recv().await {
+                if matches!(update, UpdatesLike::ConnectionClosed) {
+                    broken.store(true, Relaxed);
+                }
+                if out.send(update).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let link = Self {
+            pool,
+            feed,
+            lost,
+            checked: Mutex::new(Instant::now()),
+            recent: Default::default(),
+        };
+        (link, relayed)
+    }
+
+    /// Пока навёрстываем пропущенное, одно сообщение может прийти двумя путями.
+    fn is_new(&self, chat: i64, id: i32) -> bool {
+        let mut recent = self.recent.lock();
+        let ids = recent.entry(chat).or_default();
+        if ids.contains(&id) {
+            return false;
+        }
+        if ids.len() == REMEMBERED {
+            ids.pop_front();
+        }
+        ids.push_back(id);
+        true
+    }
+}
+
 impl Telegram {
     pub(crate) fn listen(self: &Arc<Self>, updates: mpsc::Receiver<UpdatesLike>) {
         // Слабая ссылка: иначе фоновая задача не дала бы клиенту закрыться.
@@ -56,30 +125,125 @@ impl Telegram {
                                 telegram.rules.note_broadcast(dialog_id(channel.id()));
                             }
                         }
-                        telegram.handle(update);
+                        telegram.handle(update).await;
                     }
                     Err(error) => {
                         tracing::warn!("обновление: {error}");
-                        if weak.strong_count() == 0 {
-                            return;
+                        let Some(telegram) = Weak::upgrade(&weak) else { return };
+                        if matches!(error, InvocationError::Io(_)) {
+                            telegram.link.lost.store(true, Relaxed);
                         }
-                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        drop(telegram);
+                        sleep(Duration::from_secs(2)).await;
                     }
                 }
             }
         });
-        self.tasks.lock().push(task);
+        let watching = tokio::spawn(watch_link(Arc::downgrade(self)));
+        self.tasks.lock().extend([task, watching]);
     }
 
-    fn handle(&self, update: tl::enums::Update) {
+    /// Проверяет связь, когда человек вернулся к приложению: пока телефон спал или менял сеть,
+    /// соединение могло тихо умереть, а сам телефон узнал бы об этом нескоро.
+    pub async fn check_link(&self) {
+        {
+            let mut checked = self.link.checked.lock();
+            if checked.elapsed() < CHECK_EVERY || self.link.lost.load(Relaxed) {
+                return;
+            }
+            *checked = Instant::now();
+        }
+        let Ok(home) = self.session.home_dc_id() else { return };
+        let question = self.client.invoke(&tl::functions::updates::GetState {});
+        if timeout(ALIVE_WITHIN, question).await.is_err() {
+            tracing::warn!("связь: сервер не отвечает, подключаемся заново");
+            self.link.pool.disconnect_from_dc(home);
+            self.link.lost.store(true, Relaxed);
+            let _ = self.link.feed.send(UpdatesLike::ConnectionClosed).await;
+        }
+    }
+
+    /// С какого места следить за группами: иначе первое же пропущенное в тихой группе
+    /// сообщение осталось бы незамеченным.
+    pub(crate) fn know_channels(&self, channels: Vec<ChannelState>) {
+        if self.link.feed.try_send(UpdatesLike::ChannelStates(channels)).is_err() {
+            tracing::warn!("связь: очередь обновлений переполнена");
+        }
+    }
+
+    /// Узнаёт имя, если Telegram прислал только номер. Без этого автором был бы «Неизвестный».
+    async fn meet(&self, id: i64) {
+        if id == 0 || self.directory.knows(id) {
+            return;
+        }
+        match timeout(NAME_WAIT, self.look_up(id)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!("кто это: {error:#}"),
+            Err(_) => tracing::warn!("кто это: ответа нет"),
+        }
+    }
+
+    async fn look_up(&self, id: i64) -> Result<()> {
+        use tl::enums::InputPeer;
+        use tl::functions::{channels, messages, users};
+        let chats = match self.input_peer(id).await? {
+            InputPeer::User(peer) => {
+                let user =
+                    tl::types::InputUser { user_id: peer.user_id, access_hash: peer.access_hash };
+                let found = self.client.invoke(&users::GetUsers { id: vec![user.into()] }).await?;
+                self.remember(&found, &[]).await;
+                return Ok(());
+            }
+            InputPeer::Chat(peer) => {
+                self.client.invoke(&messages::GetChats { id: vec![peer.chat_id] }).await?
+            }
+            InputPeer::Channel(peer) => {
+                let channel = tl::types::InputChannel {
+                    channel_id: peer.channel_id,
+                    access_hash: peer.access_hash,
+                };
+                self.client.invoke(&channels::GetChannels { id: vec![channel.into()] }).await?
+            }
+            _ => return Ok(()),
+        };
+        let chats = match chats {
+            tl::enums::messages::Chats::Chats(found) => found.chats,
+            tl::enums::messages::Chats::Slice(found) => found.chats,
+        };
+        self.remember(&[], &chats).await;
+        Ok(())
+    }
+
+    async fn new_message(&self, raw: &tl::enums::Message) {
+        let (peer, author) = match raw {
+            tl::enums::Message::Message(m) => (&m.peer_id, &m.from_id),
+            tl::enums::Message::Service(m) => (&m.peer_id, &m.from_id),
+            tl::enums::Message::Empty(_) => return,
+        };
+        let chat = dialog_id(peer.clone());
+        if !self.link.is_new(chat, raw.id()) {
+            return;
+        }
+        self.meet(chat).await;
+        if let Some(author) = author {
+            self.meet(dialog_id(author.clone())).await;
+        }
+        // Нового чата в списке ещё нет: пора его перечитать, но только один раз.
+        if chat != self.directory.me() && self.is_shown(chat) && self.listed.write().insert(chat) {
+            self.emit(AppEvent::ServersChanged);
+        }
+        self.emit(AppEvent::NewMessage(self.convert(raw)));
+    }
+
+    async fn handle(&self, update: tl::enums::Update) {
         use tl::enums::Update as U;
         match update {
-            U::NewMessage(u) => self.emit(AppEvent::NewMessage(self.convert(&u.message))),
+            U::NewMessage(u) => self.new_message(&u.message).await,
             U::NewChannelMessage(u) => {
                 if let Some(server_id) = changes_channels(&u.message) {
                     self.emit(AppEvent::ChannelsChanged { server_id });
                 }
-                self.emit(AppEvent::NewMessage(self.convert(&u.message)));
+                self.new_message(&u.message).await;
             }
             U::EditMessage(u) => self.emit(AppEvent::MessageEdited(self.convert(&u.message))),
             U::EditChannelMessage(u) => {
@@ -168,5 +332,114 @@ impl Telegram {
             let name = self.directory.get(user_id).name;
             self.emit(AppEvent::Typing { chat_id, topic_id, user_id, name });
         }
+    }
+}
+
+/// Сообщает интерфейсу, что связь пропала, а когда вернулась — что пора всё перечитать.
+async fn watch_link(telegram: Weak<Telegram>) {
+    'watch: loop {
+        sleep(BLINK).await;
+        let Some(telegram) = telegram.upgrade() else { return };
+        if !telegram.link.lost.load(Relaxed) {
+            continue;
+        }
+        let question = tl::functions::updates::GetState {};
+        let mut hidden = true;
+        loop {
+            match timeout(ALIVE_WITHIN, telegram.client.invoke(&question)).await {
+                Ok(Ok(_)) => break,
+                // Вход ещё не выполнен: перечитывать нечего.
+                Ok(Err(InvocationError::Rpc(error))) if error.code == 401 => {
+                    telegram.link.lost.store(false, Relaxed);
+                    continue 'watch;
+                }
+                _ => {}
+            }
+            if hidden {
+                hidden = false;
+                telegram.emit(AppEvent::Link(false));
+            }
+            sleep(RETRY).await;
+        }
+        telegram.link.lost.store(false, Relaxed);
+        // Пропущенные сообщения приходят следом за соединением.
+        sleep(BLINK).await;
+        telegram.emit(AppEvent::Link(true));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grammers_session::updates::MessageBoxes;
+
+    use super::*;
+
+    const GROUP: i64 = 77;
+
+    fn message(id: i32) -> tl::enums::Message {
+        tl::types::MessageEmpty { id, peer_id: None }.into()
+    }
+
+    fn state(pts: i32) -> tl::types::updates::State {
+        tl::types::updates::State { pts, qts: 1, date: 1, seq: 1, unread_count: 0 }
+    }
+
+    /// Так Telegram отвечает после обрыва: в группе новости, личное и «прочитано» — сразу.
+    fn after_a_break() -> tl::enums::updates::Difference {
+        let peer = tl::types::PeerUser { user_id: 5 }.into();
+        tl::types::updates::Difference {
+            new_messages: vec![message(100)],
+            new_encrypted_messages: Vec::new(),
+            other_updates: vec![
+                tl::types::UpdateReadHistoryInbox {
+                    folder_id: None,
+                    peer,
+                    top_msg_id: None,
+                    max_id: 100,
+                    still_unread_count: 0,
+                    pts: 12,
+                    pts_count: 0,
+                }
+                .into(),
+                tl::types::UpdateChannelTooLong { channel_id: GROUP, pts: Some(40) }.into(),
+            ],
+            chats: Vec::new(),
+            users: Vec::new(),
+            state: state(12).into(),
+        }
+        .into()
+    }
+
+    #[test]
+    fn nothing_is_lost_in_groups_after_a_break() {
+        let mut boxes = MessageBoxes::new();
+        boxes.set_state(state(10));
+        let known = vec![ChannelState { id: GROUP, pts: 33 }];
+        boxes.process_updates(UpdatesLike::ChannelStates(known)).unwrap();
+        assert!(boxes.process_updates(UpdatesLike::ConnectionClosed).is_err());
+        assert!(boxes.get_difference().is_some(), "обрыв — повод спросить о пропущенном");
+        let (updates, ..) = boxes.apply_difference(after_a_break());
+        let asked = boxes.get_channel_difference().expect("о группе надо спросить отдельно");
+        assert_eq!(asked.pts, 33, "спрашиваем с того места, где остановились сами");
+        let kinds: Vec<_> = updates.iter().map(|(update, _)| update).collect();
+        assert!(
+            matches!(
+                kinds[..],
+                [tl::enums::Update::NewMessage(_), tl::enums::Update::ReadHistoryInbox(_)]
+            ),
+            "«прочитано» раньше самого сообщения ничего бы не убрало"
+        );
+    }
+
+    #[tokio::test]
+    async fn one_message_is_taken_once() {
+        let (_sender, updates) = mpsc::channel(1);
+        let session = grammers_session::storages::MemorySession::default();
+        let pool = grammers_mtsender::SenderPool::new(Arc::new(session), 1);
+        let (link, _relayed) = Link::new(pool.handle.thin.clone(), updates);
+        assert!(link.is_new(1, 5));
+        assert!(!link.is_new(1, 5));
+        assert!(link.is_new(2, 5), "в другом чате свои номера");
+        assert!((6..200).all(|id| link.is_new(1, id)));
     }
 }

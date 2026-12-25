@@ -106,6 +106,14 @@ export async function transferredFile(transfer) {
 
 export const narrow = () => matchMedia("(max-width: 720px)").matches;
 export const focused = () => document.hasFocus();
+export function startsTyping(event) {
+  const at = document.activeElement;
+  if (at?.isContentEditable || at?.matches("input, textarea, select")) return false;
+  if (event.ctrlKey || event.metaKey) return !event.altKey && event.code === "KeyV";
+  // Пробел нажимает выбранную кнопку.
+  if (event.key === " " && at?.matches("button, a, summary")) return false;
+  return !event.altKey && (event.key.length === 1 || event.key === "Dead" || event.key === "Process");
+}
 export const onPlain = (event) => !event.target.closest("button, a, audio, video, input, .menu-anchor, .spoiler");
 export const clearSelection = () => getSelection()?.removeAllRanges();
 

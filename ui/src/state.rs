@@ -192,6 +192,14 @@ pub struct App {
     metered: RwSignal<bool>,
     unsaved: RwSignal<u32>,
     reloading: RwSignal<bool>,
+    /// Недописанное: чат можно свернуть и вернуться к тексту.
+    pub drafts: StoredValue<HashMap<(i64, Option<i32>), String>>,
+    /// Есть ли связь с Telegram.
+    pub link: RwSignal<bool>,
+    /// Связь вернулась, пока окно было в стороне: перечитаем, когда на него посмотрят.
+    stale: RwSignal<bool>,
+    /// Чаты, где что-то случилось, пока шёл свежий список: он мог этого не застать.
+    touched: StoredValue<HashSet<i64>>,
     counter: RwSignal<u64>,
     /// Эмодзи из наборов Telegram, о которых уже известно, чем их рисовать.
     pub emoji: RwSignal<HashMap<String, CustomEmoji>>,
@@ -208,6 +216,81 @@ pub enum History {
 
 pub fn app() -> App {
     expect_context()
+}
+
+/// Учитывает новое сообщение в списке чатов: строка с ним поднимается наверх, как в Telegram.
+/// `false` — оно там уже учтено.
+fn take_in(overview: &mut Overview, message: &Message, unread: bool) -> bool {
+    let directs = &mut overview.directs;
+    if let Some(at) = directs.iter().position(|d| d.id == message.chat_id) {
+        let direct = &mut directs[at];
+        if message.id <= direct.last_id {
+            return false;
+        }
+        direct.last_id = message.id;
+        direct.last_message = preview(message);
+        direct.unread += i32::from(unread);
+        raise(directs, at);
+    }
+    if let Some(server) = overview.servers.iter_mut().find(|s| s.id == message.chat_id) {
+        if message.id <= server.last_id {
+            return false;
+        }
+        server.last_id = message.id;
+        server.unread += i32::from(unread);
+        server.mentions += i32::from(unread && message.mentioned);
+    }
+    true
+}
+
+/// Поднимает диалог к закреплённым; сами они стоят там, где их поставили.
+fn raise(directs: &mut Vec<DirectChat>, at: usize) {
+    if directs[at].pinned {
+        return;
+    }
+    let direct = directs.remove(at);
+    let top = directs.iter().position(|d| !d.pinned).unwrap_or(directs.len());
+    directs.insert(top, direct);
+}
+
+/// Свежий список мог выйти из Telegram раньше, чем случилось то, что мы уже показали.
+fn keep_newer(new: &mut Overview, old: &Overview, touched: &HashSet<i64>) {
+    for known in old.directs.iter().rev().filter(|d| touched.contains(&d.id)) {
+        let Some(at) = new.directs.iter().position(|d| d.id == known.id) else { continue };
+        let direct = &mut new.directs[at];
+        if known.last_id < direct.last_id {
+            continue;
+        }
+        let newer = known.last_id > direct.last_id;
+        direct.unread = known.unread;
+        direct.last_id = known.last_id;
+        direct.last_message = known.last_message.clone();
+        if newer {
+            raise(&mut new.directs, at);
+        }
+    }
+    for known in old.servers.iter().filter(|s| touched.contains(&s.id)) {
+        let server = new.servers.iter_mut().find(|s| s.id == known.id);
+        if let Some(server) = server.filter(|s| known.last_id >= s.last_id) {
+            server.unread = known.unread;
+            server.mentions = known.mentions;
+            server.last_id = known.last_id;
+        }
+    }
+}
+
+/// Дополняет открытую историю свежей страницей. `false` — между ними пробел, и показанное
+/// раньше пришлось убрать.
+fn catch_up(messages: &mut Vec<Message>, page: Vec<Message>) -> bool {
+    let (Some(first), Some(last)) = (page.first().map(|m| m.id), page.last().map(|m| m.id)) else {
+        return true;
+    };
+    let joined = messages.last().is_none_or(|m| m.id >= first);
+    let newer = messages.split_off(messages.partition_point(|m| m.id <= last));
+    messages.retain(|m| joined && m.id < first);
+    messages.extend(page);
+    messages.extend(newer);
+    joined
 }
 
 /// Сколько всего непрочитанного.
@@ -252,6 +335,10 @@ impl App {
             metered: RwSignal::new(false),
             unsaved: RwSignal::new(0),
             reloading: RwSignal::new(false),
+            drafts: StoredValue::default(),
+            link: RwSignal::new(true),
+            stale: RwSignal::new(false),
+            touched: StoredValue::default(),
             counter: RwSignal::new(0),
             emoji: RwSignal::default(),
             emoji_asked: StoredValue::default(),
@@ -274,6 +361,7 @@ impl App {
         self.fetch("settings", json!({}), move |v| self.settings.set(v));
         self.fetch("voice_state", json!({}), move |v| self.voice.set(v));
         self.fetch("auth_state", json!({}), move |v| self.signed(v));
+        self.fetch("linked", json!({}), move |v| self.link.set(v));
     }
 
     /// Дополнительная работа главного окна: оверлею она не нужна.
@@ -306,6 +394,9 @@ impl App {
             });
         });
         let _ = window_event_listener(leptos::ev::focus, move |_| {
+            if self.stale.get_untracked() {
+                self.refresh();
+            }
             // Сообщения, пришедшие, пока окно было в стороне, прочитаны только теперь.
             if matches!(self.screen.get_untracked(), Screen::Chat(_)) && self.visible_chat() {
                 self.read();
@@ -397,6 +488,35 @@ impl App {
         menu.is_some()
     }
 
+    /// Поверх чата что-то открыто: меню или окно.
+    pub fn busy(self) -> bool {
+        self.menu.with_untracked(Option::is_some)
+            || self.context.with_untracked(Option::is_some)
+            || self.dialog.with_untracked(Option::is_some)
+    }
+
+    /// Закрывает верхнее из открытого: меню, окно, панель плагина, чат. `false` — закрывать нечего.
+    pub fn close_top(self) -> bool {
+        if self.close_menu() {
+            return true;
+        }
+        if self.dialog.with_untracked(Option::is_some) {
+            self.dialog.set(None);
+        } else if self.panel.with_untracked(Option::is_some) {
+            self.panel.set(None);
+        } else if api::narrow() {
+            let open = self.detail_open.get_untracked();
+            self.detail_open.set(false);
+            return open;
+        } else if matches!(self.screen.get_untracked(), Screen::Chat(_)) {
+            self.screen.set(Screen::Empty);
+            self.detail_open.set(false);
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub fn show_menu(self, event: &web_sys::MouseEvent, target: Target) {
         event.prevent_default();
         event.stop_propagation();
@@ -478,6 +598,7 @@ impl App {
             self.place.set(Place::Home);
             self.screen.set(Screen::Empty);
             self.detail_open.set(false);
+            self.drafts.update_value(HashMap::clear);
         }
     }
 
@@ -500,11 +621,22 @@ impl App {
                             self.show_first(known).await;
                         }
                     }
+                    self.touched.update_value(HashSet::clear);
                     match api::call("overview", json!({})).await {
-                        Ok(overview) if self.loaded.get_untracked() => self.overview.set(overview),
+                        Ok(mut overview) if self.loaded.get_untracked() => {
+                            self.touched.with_value(|touched| {
+                                self.overview.with_untracked(|old| {
+                                    keep_newer(&mut overview, old, touched);
+                                });
+                            });
+                            self.overview.set(overview);
+                        }
                         Ok(overview) => self.show_first(overview).await,
                         Err(error) => {
-                            self.toast(true, error);
+                            // Без связи список перечитается сам, когда она вернётся.
+                            if self.link.get_untracked() {
+                                self.toast(true, error);
+                            }
                             if !self.loaded.get_untracked() {
                                 self.show_first(Overview::default()).await;
                             }
@@ -514,6 +646,31 @@ impl App {
             },
             Duration::from_millis(delay),
         );
+    }
+
+    /// Перечитывает то, что могло измениться без нас: список, каналы и открытый чат.
+    fn refresh(self) {
+        self.stale.set(false);
+        self.reload();
+        if let Place::Server(server_id) = self.place.get_untracked() {
+            self.load_channels(server_id, false);
+        }
+        let Some(chat) = self.current_chat() else { return };
+        spawn_local(async move {
+            let args = json!({ "chatId": chat.chat_id, "topicId": chat.topic_id, "before": null });
+            let Ok(page) = api::call::<Vec<Message>>("history", args).await else { return };
+            if self.current_chat().as_ref() != Some(&chat) {
+                return;
+            }
+            let full = page.len() >= 20;
+            let joined = self.messages.try_update(|messages| catch_up(messages, page));
+            if joined == Some(false) {
+                self.history_state.set(if full { History::More } else { History::Full });
+            }
+            if self.visible_chat() {
+                self.read();
+            }
+        });
     }
 
     async fn show_first(self, overview: Overview) {
@@ -759,6 +916,7 @@ impl App {
     }
 
     fn count_unread(self, chat: &OpenChat, edit: impl Fn(&mut i32)) {
+        self.touch(chat.chat_id);
         if chat.direct {
             self.overview.update(|overview| {
                 overview
@@ -792,40 +950,31 @@ impl App {
         let open = self.current_chat().filter(|chat| chat.holds(&message));
         let outgoing = message.outgoing;
         self.typing.update(|typing| typing.retain(|t| t.user_id != message.author.id));
+        let (mut known, mut read) = (false, false);
         if open.is_some() {
-            let mut known = false;
             self.messages.update(|messages| {
                 known = messages.iter().any(|m| m.id == message.id);
                 if !known {
                     let mut message = message.clone();
                     fill_reply(&mut message, messages);
-                    messages.push(message);
+                    // Пропущенное может прийти позже нового.
+                    let place = messages.partition_point(|m| m.id < message.id);
+                    messages.insert(place, message);
                 }
             });
-            if known || outgoing || self.visible_chat() {
-                if !known && !outgoing {
-                    self.read();
-                }
-                return;
-            }
-            // Чат открыт, но окно в стороне: сообщение ещё не прочитано.
+            read = known || self.visible_chat();
         }
-        if outgoing || message.service {
+        // Чат открыт, но окно в стороне: сообщение ещё не прочитано.
+        let unread = !read && !outgoing && !message.service;
+        self.touch(message.chat_id);
+        let mut fresh = false;
+        self.overview.update(|overview| fresh = take_in(overview, &message, unread));
+        if read && !known && !outgoing {
+            self.read();
+        }
+        if !unread || !fresh {
             return;
         }
-        let mut found = false;
-        self.overview.update(|overview| {
-            if let Some(direct) = overview.directs.iter_mut().find(|d| d.id == message.chat_id) {
-                direct.unread += 1;
-                direct.last_message = preview(&message);
-                found = true;
-            }
-            if let Some(server) = overview.servers.iter_mut().find(|s| s.id == message.chat_id) {
-                server.unread += 1;
-                server.mentions += i32::from(message.mentioned);
-                found = true;
-            }
-        });
         self.channels.update(|channels| {
             let channel = channels
                 .iter_mut()
@@ -837,9 +986,12 @@ impl App {
                 channel.mentions += i32::from(message.mentioned);
             }
         });
-        if !found && message.chat_id > 0 {
-            self.reload();
-        }
+    }
+
+    fn touch(self, chat_id: i64) {
+        self.touched.update_value(|touched| {
+            touched.insert(chat_id);
+        });
     }
 
     // ------------------------------------------------------------ голос
@@ -954,6 +1106,17 @@ impl App {
         match event {
             AppEvent::Auth(state) => self.signed(state),
             AppEvent::ServersChanged => self.reload(),
+            AppEvent::Link(link) => {
+                self.link.set(link);
+                if link && !matches!(self.auth.get_untracked(), AuthState::Ready { .. }) {
+                    return;
+                }
+                if link && api::focused() {
+                    self.refresh();
+                } else if link {
+                    self.stale.set(true);
+                }
+            }
             AppEvent::ChannelsChanged { server_id } => {
                 let here = move || self.place.get_untracked() == Place::Server(server_id);
                 if here() {
@@ -970,16 +1133,50 @@ impl App {
                 }
             }
             AppEvent::NewMessage(message) => self.accept(message),
-            AppEvent::MessageEdited(message) => self.messages.update(|messages| {
-                if let Some(index) =
-                    messages.iter().position(|m| m.id == message.id && m.chat_id == message.chat_id)
-                {
-                    let mut message = message;
-                    fill_reply(&mut message, messages);
-                    messages[index] = message;
-                }
-            }),
+            AppEvent::MessageEdited(message) => {
+                self.overview.update(|overview| {
+                    let mut directs = overview.directs.iter_mut();
+                    let last =
+                        |d: &&mut DirectChat| d.id == message.chat_id && d.last_id == message.id;
+                    if let Some(direct) = directs.find(last) {
+                        direct.last_message = preview(&message);
+                    }
+                });
+                self.messages.update(|messages| {
+                    if let Some(index) = messages
+                        .iter()
+                        .position(|m| m.id == message.id && m.chat_id == message.chat_id)
+                    {
+                        let mut message = message;
+                        fill_reply(&mut message, messages);
+                        messages[index] = message;
+                    }
+                });
+            }
             AppEvent::MessagesDeleted { chat_id, ids } => {
+                // Удалили последнее: что теперь последнее и сколько непрочитано, знает Telegram.
+                let mut last_gone = false;
+                self.overview.update(|overview| {
+                    let gone = |id: i64, last: i32| {
+                        ids.contains(&last)
+                            && chat_id.map_or(id > -1_000_000_000_000, |chat| chat == id)
+                    };
+                    for direct in &mut overview.directs {
+                        if gone(direct.id, direct.last_id) {
+                            direct.last_id = 0;
+                            last_gone = true;
+                        }
+                    }
+                    for server in &mut overview.servers {
+                        if gone(server.id, server.last_id) {
+                            server.last_id = 0;
+                            last_gone = true;
+                        }
+                    }
+                });
+                if last_gone {
+                    self.reload();
+                }
                 // У лички и простых групп номера сообщений общие, поэтому чат не указан.
                 let here = self.current_chat().is_some_and(|chat| match chat_id {
                     Some(id) => chat.chat_id == id,
@@ -1057,6 +1254,7 @@ impl App {
     }
 
     fn mark_read(self, chat_id: i64, topic_id: Option<i32>, unread: i32) {
+        self.touch(chat_id);
         let forum =
             self.overview.with_untracked(|o| o.servers.iter().any(|s| s.id == chat_id && s.forum));
         let mut left = None;
@@ -1164,6 +1362,76 @@ mod tests {
             "attachment": null, "reactions": [], "service": false,
         }))
         .unwrap()
+    }
+
+    fn overview(directs: &[(i64, bool)]) -> Overview {
+        let direct = |(id, pinned): &(i64, bool)| {
+            json!({
+                "id": id, "unread": 0, "last_message": "было", "last_id": 10, "pinned": pinned,
+                "user": { "id": id, "name": "A", "username": null, "online": false, "bot": false,
+                          "avatar": null },
+            })
+        };
+        let server = json!({
+            "id": -100, "title": "Г", "avatar": null, "unread": 0, "mentions": 0, "forum": false,
+            "can_manage": false, "call_active": false, "last_id": 10,
+        });
+        let directs: Vec<_> = directs.iter().map(direct).collect();
+        serde_json::from_value(json!({ "servers": [server], "directs": directs })).unwrap()
+    }
+
+    fn numbered(chat_id: i64, id: i32, text: &str) -> Message {
+        Message { id, text: text.into(), ..message(chat_id, None) }
+    }
+
+    fn order(overview: &Overview) -> Vec<i64> {
+        overview.directs.iter().map(|d| d.id).collect()
+    }
+
+    #[test]
+    fn fresh_dialogs_rise_below_the_pinned_ones() {
+        let mut list = overview(&[(1, true), (2, false), (3, false), (4, false)]);
+        assert!(take_in(&mut list, &numbered(4, 11, "привет"), true));
+        assert_eq!(order(&list), [1, 4, 2, 3]);
+        assert_eq!((list.directs[1].unread, list.directs[1].last_message.as_str()), (1, "привет"));
+        assert!(!take_in(&mut list, &numbered(4, 11, "привет"), true), "второй раз не считаем");
+        assert_eq!(list.directs[1].unread, 1);
+        assert!(take_in(&mut list, &numbered(3, 12, "сам написал"), false));
+        assert_eq!((order(&list), list.directs[1].unread), (vec![1, 3, 4, 2], 0));
+        take_in(&mut list, &numbered(1, 13, "в закреплённом"), true);
+        assert_eq!(order(&list), [1, 3, 4, 2], "закреплённые стоят на месте");
+        take_in(&mut list, &numbered(-100, 11, "в группе"), true);
+        assert_eq!(list.servers[0].unread, 1);
+    }
+
+    #[test]
+    fn a_late_list_does_not_undo_what_has_just_happened() {
+        let mut shown = overview(&[(1, false), (2, false), (3, false)]);
+        take_in(&mut shown, &numbered(3, 11, "новое"), true);
+        let mut late = overview(&[(1, false), (2, false), (3, false)]);
+        late.directs[1].unread = 5;
+        keep_newer(&mut late, &shown, &HashSet::from([3]));
+        assert_eq!(order(&late), [3, 1, 2]);
+        assert_eq!((late.directs[0].unread, late.directs[0].last_message.as_str()), (1, "новое"));
+        assert_eq!(late.directs[2].unread, 5, "остальное берём из свежего списка");
+        // Последнее сообщение удалили, пока нас не было: верим Telegram.
+        let mut fresh = overview(&[(3, false)]);
+        fresh.directs[0].last_id = 9;
+        keep_newer(&mut fresh, &shown, &HashSet::new());
+        assert_eq!(fresh.directs[0].last_id, 9);
+    }
+
+    #[test]
+    fn missed_history_is_filled_in() {
+        let messages =
+            |ids: &[i32]| -> Vec<Message> { ids.iter().map(|id| numbered(1, *id, "")).collect() };
+        let ids = |list: &[Message]| list.iter().map(|m| m.id).collect::<Vec<_>>();
+        let mut shown = messages(&[1, 2, 3, 9]);
+        assert!(catch_up(&mut shown, messages(&[3, 4, 5])));
+        assert_eq!(ids(&shown), [1, 2, 3, 4, 5, 9]);
+        let mut old = messages(&[1, 2]);
+        assert!(!catch_up(&mut old, messages(&[50, 51])), "между ними пробел");
+        assert_eq!(ids(&old), [50, 51]);
     }
 
     #[test]

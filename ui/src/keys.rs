@@ -46,11 +46,18 @@ fn same(left: &str, right: &str) -> bool {
 
 pub fn listen(app: App) {
     let _ = window_event_listener(ev::keydown, move |event| {
-        if app.platform.with_untracked(|p| p.global_hotkeys) || event.repeat() {
+        if app.platform.with_untracked(|p| p.global_hotkeys) {
             return;
         }
         let Some(pressed) = combination(&event) else { return };
         let settings = app.settings.get_untracked();
+        if event.repeat() {
+            // Удержанная клавиша разговора не должна печатать буквы в поле ввода.
+            if same(&settings.hotkeys.push_to_talk, &pressed) {
+                event.prevent_default();
+            }
+            return;
+        }
         let voice = app.voice.get_untracked();
         if same(&settings.hotkeys.mute, &pressed) {
             app.act("set_muted", json!({ "muted": !voice.muted }));
@@ -83,18 +90,9 @@ pub fn listen(app: App) {
 /// приложение сворачивает уже система. Событие шлёт `MainActivity.kt`.
 pub fn listen_back(app: App) {
     let _ = window_event_listener_untyped("tgd-back", move |event| {
-        if app.close_menu() {
-            // Больше ничего закрывать не нужно.
-        } else if app.dialog.with_untracked(Option::is_some) {
-            app.dialog.set(None);
-        } else if app.panel.with_untracked(Option::is_some) {
-            app.panel.set(None);
-        } else if app.detail_open.get_untracked() {
-            app.detail_open.set(false);
-        } else {
-            return;
+        if app.close_top() {
+            event.prevent_default();
         }
-        event.prevent_default();
     });
 }
 

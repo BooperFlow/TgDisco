@@ -70,6 +70,11 @@ impl Directory {
         self.insert(chat_card(chat))
     }
 
+    /// Карточка с прошлого раза; уже известную, более свежую, не трогает.
+    pub fn recall(&self, card: User) {
+        self.cards.write().entry(card.id).or_insert(card);
+    }
+
     fn insert(&self, card: User) -> User {
         self.cards.write().insert(card.id, card.clone());
         card

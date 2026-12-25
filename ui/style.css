@@ -265,6 +265,9 @@ form.inline input { flex: 1; }
 .voice-status strong { color: var(--warn); font-size: .88rem; }
 .voice-status.ok strong { color: var(--accent); }
 .user-bar { padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+/* Короткие обрывы незаметны: строка проступает, только если связи нет дольше секунды. */
+.link-state { margin: 0; padding: 6px 12px; flex: none; font-size: 0.8125rem; color: var(--muted); background: var(--rail); animation: link-state 0.2s 1.2s both; }
+@keyframes link-state { from { opacity: 0; } }
 .user-bar .with-status { margin: 0 8px 0 4px; }
 .user-bar .with-status::after { border-color: var(--rail); }
 .user-card { flex: 1; min-width: 0; display: flex; align-items: center; padding: 2px 0; }

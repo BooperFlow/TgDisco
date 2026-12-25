@@ -121,7 +121,7 @@ extern "system" fn Java_app_tgdisco_Notifier_nativeVisible(
     visible: jboolean,
 ) {
     if let Some(core) = core() {
-        core.notifier.set_visible(visible != 0);
+        core.seen(visible != 0);
     }
 }
 

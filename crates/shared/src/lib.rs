@@ -33,6 +33,8 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum AppEvent {
     Auth(AuthState),
+    /// Есть ли связь с Telegram. Когда она вернулась, показанное стоит перечитать.
+    Link(bool),
     /// Список серверов/личек изменился — интерфейсу стоит его перечитать.
     ServersChanged,
     /// Каналы сервера изменились.

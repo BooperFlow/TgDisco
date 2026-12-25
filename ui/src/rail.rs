@@ -377,6 +377,7 @@ mod tests {
                 call_active: false,
                 muted: false,
                 archived: *id == 9,
+                last_id: 0,
             })
             .collect();
         Overview { servers, directs: Vec::new() }

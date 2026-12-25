@@ -5,8 +5,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
 use tgd_shared::{
-    Attachment, AttachmentKind, DoubleClick, EntityKind, Message, PluginInfo, Reaction, Span, User,
-    split_spans,
+    Attachment, AttachmentKind, AuthState, DoubleClick, EntityKind, Message, PluginInfo, Reaction,
+    Span, User, split_spans,
 };
 use wasm_bindgen::JsCast;
 use web_sys::{KeyboardEvent, MouseEvent};
@@ -134,12 +134,30 @@ struct Draft {
 #[component]
 fn Chat(chat: OpenChat) -> impl IntoView {
     let app = app();
+    let unfinished = (chat.chat_id, chat.topic_id);
+    let text = app.drafts.with_value(|drafts| drafts.get(&unfinished).cloned());
     let draft = Draft {
-        text: RwSignal::new(String::new()),
+        text: RwSignal::new(text.unwrap_or_default()),
         reply: RwSignal::new(None),
         editing: RwSignal::new(None),
         input: NodeRef::new(),
     };
+    on_cleanup(move || {
+        // Вышли из аккаунта: следующему чужие черновики ни к чему.
+        if !matches!(app.auth.get_untracked(), AuthState::Ready { .. }) {
+            return;
+        }
+        let text = draft.text.try_get_untracked().unwrap_or_default();
+        let editing = draft.editing.try_with_untracked(Option::is_some).unwrap_or_default();
+        app.drafts.update_value(|drafts| {
+            // Правка чужому черновику не ровня: её начнут заново с самого сообщения.
+            if editing || text.trim().is_empty() {
+                drafts.remove(&unfinished);
+            } else {
+                drafts.insert(unfinished, text);
+            }
+        });
+    });
     let show_members = RwSignal::new(true);
     let (id, topic, direct) = (chat.chat_id, chat.topic_id, chat.direct);
     let (dropped, bell_of) = (chat.clone(), chat.clone());
@@ -319,14 +337,58 @@ fn Messages(draft: Draft) -> impl IntoView {
         });
         now
     });
+    // На телефоне клавиатура уступает место ленте, пока её листают, и возвращается внизу.
+    let mobile = move || app.platform.with_untracked(|p| p.mobile);
+    let scrolls = StoredValue::new(0_u32);
+    let touched = StoredValue::new(false);
+    let settle = move || {
+        let turn = scrolls.with_value(|turn| turn.wrapping_add(1));
+        scrolls.set_value(turn);
+        set_timeout(
+            move || {
+                let still = scrolls.try_get_value() == Some(turn);
+                if !still || touched.get_value() || app.busy() {
+                    return;
+                }
+                let Some(list) = list.try_get_untracked().flatten() else { return };
+                if list.scroll_height() - list.scroll_top() <= list.client_height() + 60 {
+                    focus(draft);
+                }
+            },
+            Duration::from_millis(400),
+        );
+    };
+    let release = move |_| {
+        touched.set_value(false);
+        if mobile() {
+            settle();
+        }
+    };
     view! {
-        <div class="messages" node_ref=list on:scroll=move |_| {
-            let Some(list) = list.get_untracked() else { return };
-            below.set_value(list.scroll_height() - list.scroll_top());
-            if list.scroll_top() < 200 {
-                app.load_older();
+        <div
+            class="messages"
+            node_ref=list
+            on:touchmove=move |_| {
+                if !touched.get_value() && mobile() {
+                    touched.set_value(true);
+                    if let Some(input) = draft.input.get_untracked() {
+                        let _ = input.blur();
+                    }
+                }
             }
-        }>
+            on:touchend=release
+            on:touchcancel=release
+            on:scroll=move |_| {
+                let Some(list) = list.get_untracked() else { return };
+                below.set_value(list.scroll_height() - list.scroll_top());
+                if list.scroll_top() < 200 {
+                    app.load_older();
+                }
+                if touched.get_value() || scrolls.get_value() > 0 {
+                    settle();
+                }
+            }
+        >
             <Show when=move || app.history_state.get() == History::Loading>
                 <div class="spinner"></div>
             </Show>
@@ -821,7 +883,7 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
     };
     let on_key = move |event: KeyboardEvent| match event.key().as_str() {
         "Escape" if !hints.with_untracked(Vec::is_empty) => {
-            event.stop_propagation();
+            event.prevent_default();
             hints.set(Vec::new());
         }
         key @ ("ArrowUp" | "ArrowDown") if !hints.with_untracked(Vec::is_empty) => {
@@ -846,7 +908,14 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
                 send();
             }
         }
-        "Escape" => cancel(),
+        // Сначала отменяем ответ или правку; следующее нажатие свернёт чат.
+        "Escape"
+            if draft.editing.with_untracked(Option::is_some)
+                || draft.reply.with_untracked(Option::is_some) =>
+        {
+            event.prevent_default();
+            cancel();
+        }
         "ArrowUp" if draft.text.with_untracked(String::is_empty) => {
             let last = app.messages.with_untracked(|messages| {
                 messages.iter().rev().find(|m| m.outgoing && !m.text.is_empty()).cloned()
@@ -880,6 +949,27 @@ fn Composer(chat: OpenChat, draft: Draft) -> impl IntoView {
             });
         }
     };
+    // Поле активно, пока чат перед глазами: и сразу после открытия, и когда закрыли окно поверх.
+    Effect::new(move |_| {
+        let covered = match app.platform.with(|p| p.mobile) {
+            true => app.busy(),
+            false => app.menu.get().is_some() || app.dialog.with(Option::is_some),
+        };
+        if !covered && (!api::narrow() || app.detail_open.get()) {
+            focus(draft);
+        }
+    });
+    // Щёлкнули по ленте или кнопке и стали печатать: буквы идут в поле, а не в никуда.
+    let typing = window_event_listener(leptos::ev::keydown, move |event| {
+        if !app.busy()
+            && !event.default_prevented()
+            && api::starts_typing(&event)
+            && let Some(input) = draft.input.get_untracked()
+        {
+            let _ = input.focus();
+        }
+    });
+    on_cleanup(move || typing.remove());
     // Поле растёт вместе с текстом, в том числе когда текст подставили программно.
     Effect::new(move |_| {
         draft.text.track();
@@ -1079,16 +1169,15 @@ fn Recorder(
         },
         Duration::from_millis(200),
     );
-    let escape = window_event_listener(leptos::ev::keydown, move |event| {
-        if event.key() == "Escape" {
-            open.set(false);
-        }
-    });
+    // Esc и «Назад» отменяют запись, а не сворачивают чат.
+    app.menu.set(Some(open));
     on_cleanup(move || {
         if let Ok(ticking) = ticking {
             ticking.clear();
         }
-        escape.remove();
+        if app.menu.try_get_untracked().flatten() == Some(open) {
+            app.menu.try_set(None);
+        }
         // Закрыли чат или нажали «отменить» — запись никуда не уходит.
         if !sent.get_value() {
             spawn_local(async {

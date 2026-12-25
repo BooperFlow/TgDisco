@@ -31,6 +31,7 @@ pub type Place = (i64, Option<i32>);
 /// Сколько последних сообщений помещается в уведомление.
 const LINES: usize = 6;
 const AVATAR_WAIT: Duration = Duration::from_secs(3);
+const SETTLE: Duration = Duration::from_millis(150);
 const GENERAL_TOPIC: i32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -186,31 +187,63 @@ pub async fn mark_read(core: &Core, chat: Place, up_to: i32) {
 }
 
 async fn work(core: Weak<Core>, mut jobs: mpsc::UnboundedReceiver<Job>) {
-    let mut cards = HashMap::<Place, Card>::new();
+    let mut desk = Desk::default();
     while let Some(job) = jobs.recv().await {
+        // После обрыва связи новости приходят пачкой, и «прочитано» в ней — рядом с самим
+        // сообщением. Разбираем её всю, а показываем один раз то, что осталось.
+        if matches!(job, Job::Message(_)) {
+            tokio::time::sleep(SETTLE).await;
+        }
         let Some(core) = core.upgrade() else { return };
+        desk.take(&core, job).await;
+        while let Ok(job) = jobs.try_recv() {
+            desk.take(&core, job).await;
+        }
+        desk.show().await;
+    }
+}
+
+/// Уведомления, которые сейчас перед человеком.
+#[derive(Default)]
+struct Desk {
+    cards: HashMap<Place, Card>,
+    /// Что надо показать заново и стоит ли при этом звучать.
+    changed: Vec<(Place, bool)>,
+    /// До какого сообщения чат прочитан.
+    seen: HashMap<Place, i32>,
+}
+
+impl Desk {
+    async fn take(&mut self, core: &Arc<Core>, job: Job) {
         match job {
-            Job::Message(message) => announce(&core, &mut cards, *message).await,
+            Job::Message(message) => {
+                let place = place((message.chat_id, message.topic_id));
+                if !self.is_read(place, message.id) {
+                    announce(core, self, *message).await;
+                }
+            }
             Job::Read { place, up_to } => {
-                forget(&mut cards, |card, line| card.place() == place && line.id <= up_to).await;
+                let seen = self.seen.entry(place).or_default();
+                *seen = up_to.max(*seen);
+                self.forget(|card, line| card.place() == place && line.id <= up_to);
             }
             Job::Deleted { chat, ids } => {
-                forget(&mut cards, |card, line| {
+                self.forget(|card, line| {
                     // У лички и простых групп номера сообщений общие, поэтому чат не указан.
                     let here =
                         chat.map_or(card.chat > -1_000_000_000_000, |chat| card.chat == chat);
                     here && ids.contains(&line.id)
-                })
-                .await;
+                });
             }
             #[cfg(target_os = "android")]
-            Job::Dismissed(place) => drop(cards.remove(&place)),
+            Job::Dismissed(place) => drop(self.cards.remove(&place)),
             Job::Settings => {
                 let settings = core.store.settings().notifications;
                 let ready = matches!(core.auth(), AuthState::Ready { .. });
                 let connecting = matches!(core.auth(), AuthState::Connecting);
                 if !settings.enabled || !(ready || connecting) {
-                    forget(&mut cards, |_, _| true).await;
+                    self.forget(|_, _| true);
+                    self.seen.clear();
                 }
                 // Переподключение — не выход: службу из-за него не трогаем.
                 if !connecting {
@@ -222,7 +255,61 @@ async fn work(core: Weak<Core>, mut jobs: mpsc::UnboundedReceiver<Job>) {
     }
 }
 
-async fn announce(core: &Arc<Core>, cards: &mut HashMap<Place, Card>, message: Message) {
+impl Desk {
+    fn is_read(&self, place: Place, id: i32) -> bool {
+        self.seen.get(&place).is_some_and(|seen| id <= *seen)
+    }
+
+    fn add(&mut self, place: Place, line: Line) {
+        let Some(card) = self.cards.get_mut(&place) else { return };
+        card.lines.retain(|known| known.id != line.id);
+        card.lines.push(line);
+        // Пропущенное может прийти позже нового.
+        card.lines.sort_by_key(|line| line.id);
+        let extra = card.lines.len().saturating_sub(LINES);
+        card.lines.drain(..extra);
+        self.change(place, true);
+    }
+
+    fn change(&mut self, place: Place, alert: bool) {
+        let before = self.changed.iter().position(|(known, _)| *known == place);
+        let alert = before.is_some_and(|index| self.changed.remove(index).1) || alert;
+        self.changed.push((place, alert));
+    }
+
+    /// Убирает строки из уведомлений.
+    fn forget(&mut self, gone: impl Fn(&Card, &Line) -> bool) {
+        let mut thinner = Vec::new();
+        for (place, card) in &mut self.cards {
+            let kept: Vec<Line> =
+                card.lines.iter().filter(|line| !gone(card, line)).cloned().collect();
+            if kept.len() != card.lines.len() {
+                card.lines = kept;
+                thinner.push(*place);
+            }
+        }
+        for place in thinner {
+            self.change(place, false);
+        }
+    }
+
+    async fn show(&mut self) {
+        for (place, alert) in std::mem::take(&mut self.changed) {
+            let answer = match self.cards.get(&place) {
+                Some(card) if !card.lines.is_empty() => platform::show(card, alert).await,
+                _ => {
+                    self.cards.remove(&place);
+                    platform::hide(place).await
+                }
+            };
+            if let Err(error) = answer {
+                tracing::warn!("уведомление: {error:#}");
+            }
+        }
+    }
+}
+
+async fn announce(core: &Arc<Core>, desk: &mut Desk, message: Message) {
     let settings = core.store.settings().notifications;
     let place = place((message.chat_id, message.topic_id));
     let Ok(telegram) = core.telegram() else { return };
@@ -235,7 +322,7 @@ async fn announce(core: &Arc<Core>, cards: &mut HashMap<Place, Card>, message: M
         async move { tokio::time::timeout(AVATAR_WAIT, telegram.avatar_file(id)).await.ok().flatten() }
     };
     let group = message.chat_id < 0;
-    let card = cards.entry(place).or_insert_with(|| Card {
+    let card = desk.cards.entry(place).or_insert_with(|| Card {
         chat: place.0,
         topic: place.1,
         title: String::new(),
@@ -254,8 +341,7 @@ async fn announce(core: &Arc<Core>, cards: &mut HashMap<Place, Card>, message: M
         card.avatar = avatar(place.0).await;
     }
     card.quiet = !attention.sound || !settings.sound;
-    card.lines.retain(|line| line.id != message.id);
-    card.lines.push(Line {
+    let line = Line {
         id: message.id,
         author: match settings.names {
             true => message.author.name.clone(),
@@ -271,34 +357,8 @@ async fn announce(core: &Arc<Core>, cards: &mut HashMap<Place, Card>, message: M
             true if settings.names => avatar(message.author.id).await,
             _ => card.avatar.clone(),
         },
-    });
-    let extra = card.lines.len().saturating_sub(LINES);
-    card.lines.drain(..extra);
-    if let Err(error) = platform::show(card, true).await {
-        tracing::warn!("уведомление: {error:#}");
-    }
-}
-
-/// Убирает строки из уведомлений, а опустевшие — целиком.
-async fn forget(cards: &mut HashMap<Place, Card>, gone: impl Fn(&Card, &Line) -> bool) {
-    let mut emptied = Vec::new();
-    for (place, card) in cards.iter_mut() {
-        let kept: Vec<Line> = card.lines.iter().filter(|line| !gone(card, line)).cloned().collect();
-        if kept.len() == card.lines.len() {
-            continue;
-        }
-        card.lines = kept;
-        let answer = if card.lines.is_empty() {
-            emptied.push(*place);
-            platform::hide(*place).await
-        } else {
-            platform::show(card, false).await
-        };
-        if let Err(error) = answer {
-            tracing::warn!("уведомление: {error:#}");
-        }
-    }
-    emptied.iter().for_each(|place| drop(cards.remove(place)));
+    };
+    desk.add(place, line);
 }
 
 #[cfg(test)]
@@ -322,6 +382,27 @@ mod tests {
             avatar: None,
             quiet: true,
         }
+    }
+
+    fn line(id: i32) -> Line {
+        Line { id, author: "Аня".into(), text: id.to_string(), date: 0, avatar: None }
+    }
+
+    #[test]
+    fn a_burst_becomes_one_alert_without_what_was_read_elsewhere() {
+        let mut desk = Desk::default();
+        let place = (-5, None);
+        desk.cards.insert(place, Card { lines: Vec::new(), ..card(true) });
+        for id in [12, 10, 11, 12] {
+            desk.add(place, line(id));
+        }
+        desk.forget(|card, line| card.place() == place && line.id <= 10);
+        assert_eq!(desk.changed, [(place, true)], "звук один на всю пачку");
+        let ids: Vec<_> = desk.cards[&place].lines.iter().map(|line| line.id).collect();
+        assert_eq!(ids, [11, 12]);
+        desk.seen.insert(place, 12);
+        assert!(desk.is_read(place, 12) && !desk.is_read(place, 13));
+        assert!(!desk.is_read((-6, None), 1));
     }
 
     #[test]

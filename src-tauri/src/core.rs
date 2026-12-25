@@ -1,9 +1,9 @@
 //! Общее состояние приложения: вход, настройки, голос, плагины.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter};
 use tgd_shared::{
     AppEvent, AuthState, CacheUsage, EVENT_NAME, Overview, PlatformInfo, ProxySettings, Settings,
 };
-use tgd_telegram::{ApiCredentials, Listeners, Telegram, explain};
+use tgd_telegram::{ApiCredentials, Listeners, Telegram, explain, is_refusal};
 
 use crate::notify::Notifier;
 use crate::overlay;
@@ -24,6 +24,8 @@ use crate::voice::Voice;
 /// Окна может ещё не быть: на Android связь с Telegram поднимается раньше него.
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
+const RETRY: Duration = Duration::from_secs(3);
+
 pub struct Core {
     data_dir: PathBuf,
     cache_dir: PathBuf,
@@ -35,6 +37,7 @@ pub struct Core {
     crashed: bool,
     telegram: Mutex<Option<Arc<Telegram>>>,
     auth: Mutex<AuthState>,
+    linked: AtomicBool,
     /// Подключение и выход не должны идти одновременно: они делят файл сессии.
     connecting: tokio::sync::Mutex<()>,
     /// Номер последней попытки подключиться: остальные устарели.
@@ -56,6 +59,7 @@ impl Core {
             crashed,
             telegram: Mutex::default(),
             auth: Mutex::new(AuthState::Connecting),
+            linked: AtomicBool::new(false),
             connecting: Default::default(),
             attempts: AtomicU32::new(0),
         });
@@ -110,8 +114,27 @@ impl Core {
 
     pub fn remember_chats(&self, overview: &Overview) {
         let AuthState::Ready { me } = self.auth() else { return };
-        if let Err(error) = self.store.save_chats(me.id, overview) {
+        if let Err(error) = self.store.save_chats(&me, overview) {
             tracing::warn!("список чатов не сохранён: {error:#}");
+        }
+    }
+
+    /// Есть ли связь с Telegram прямо сейчас.
+    pub fn linked(&self) -> bool {
+        self.linked.load(Relaxed)
+    }
+
+    fn set_linked(&self, linked: bool) {
+        if self.linked.swap(linked, Relaxed) != linked {
+            self.emit(AppEvent::Link(linked));
+        }
+    }
+
+    /// Окно или приложение снова перед глазами.
+    pub fn seen(&self, visible: bool) {
+        self.notifier.set_visible(visible);
+        if visible && let Ok(telegram) = self.telegram() {
+            tauri::async_runtime::spawn(async move { telegram.check_link().await });
         }
     }
 
@@ -165,6 +188,9 @@ impl Core {
             app: Box::new(move |event| {
                 if let Some(core) = core.upgrade() {
                     core.notifier.observe(&event);
+                    if let AppEvent::Link(linked) = event {
+                        core.linked.store(linked, Relaxed);
+                    }
                 }
                 send(&event);
             }),
@@ -184,9 +210,55 @@ impl Core {
             self.close();
             bail!("начата новая попытка");
         }
-        let state = telegram.auth_state().await?;
-        self.set_auth(state);
+        self.set_linked(false);
+        let trusted = self.trust_last_time(&telegram).await;
+        let mut warned = false;
+        let state = loop {
+            match telegram.auth_state().await {
+                Ok(state) => break state,
+                Err(error) if !trusted || self.outdated(attempt) => return Err(error),
+                Err(error) if is_refusal(&error) => {
+                    self.set_auth(AuthState::Connecting);
+                    return Err(error);
+                }
+                // Список уже перед глазами, а связь появится, когда появится сеть.
+                Err(error) => {
+                    if !std::mem::replace(&mut warned, true) {
+                        tracing::warn!("подключение: {error:#}");
+                    }
+                    tokio::time::sleep(RETRY).await;
+                }
+            }
+        };
+        let same = match (&state, self.auth()) {
+            (AuthState::Ready { me }, AuthState::Ready { me: known }) => me.id == known.id,
+            _ => false,
+        };
+        if same {
+            *self.auth.lock() = state;
+        } else {
+            self.set_auth(state);
+        }
+        self.set_linked(true);
+        // Окна может не быть долго, а уведомлениям уже нужны имена и правила чатов.
+        if APP.get().is_none() && matches!(self.auth(), AuthState::Ready { .. }) {
+            match telegram.overview().await {
+                Ok(overview) => self.remember_chats(&overview),
+                Err(error) => tracing::warn!("список чатов: {error:#}"),
+            }
+        }
         Ok(())
+    }
+
+    /// Показывает чаты с прошлого раза, не дожидаясь связи: вошёл тот же человек.
+    async fn trust_last_time(&self, telegram: &Telegram) -> bool {
+        let Some((me, chats)) = self.store.last_time() else { return false };
+        if telegram.saved_owner().await != Some(me.id) {
+            return false;
+        }
+        telegram.recall(&me, &chats);
+        self.set_auth(AuthState::Ready { me });
+        true
     }
 
     fn close(&self) {

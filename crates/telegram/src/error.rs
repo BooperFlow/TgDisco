@@ -12,6 +12,13 @@ pub fn explain(error: &anyhow::Error) -> String {
     }
 }
 
+/// Telegram ответил отказом: ждать и повторять бесполезно, в отличие от пропавшей сети.
+pub fn is_refusal(error: &anyhow::Error) -> bool {
+    let invocation = error.chain().find_map(|e| e.downcast_ref::<InvocationError>());
+    matches!(invocation, Some(InvocationError::Rpc(rpc))
+        if (400..500).contains(&rpc.code) && rpc.code != 420)
+}
+
 fn rpc_text(name: &str, value: Option<u32>) -> String {
     let text = match name {
         "API_ID_INVALID" | "API_ID_PUBLISHED_FLOOD" => {
@@ -76,6 +83,18 @@ mod tests {
     use grammers_mtsender::RpcError;
 
     use super::*;
+
+    #[test]
+    fn only_a_clear_no_stops_the_retries() {
+        let refused = |code| {
+            let name = "ANY".into();
+            let rpc = RpcError { code, name, value: None, caused_by: None };
+            is_refusal(&anyhow::Error::from(InvocationError::Rpc(rpc)).context("вход"))
+        };
+        assert!(refused(400) && refused(406));
+        assert!(!refused(420) && !refused(500) && !refused(-503));
+        assert!(!is_refusal(&anyhow::Error::from(InvocationError::Dropped("нет сети"))));
+    }
 
     #[test]
     fn finds_rpc_error_under_context() {

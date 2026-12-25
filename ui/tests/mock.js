@@ -120,14 +120,15 @@
       { id: -1002, title: "Rust по-русски", avatar: null, unread: 128, mentions: 1, forum: true, can_manage: false, call_active: false },
     ],
     directs: [
-      { id: 2, user: people[1], unread: 2, last_message: "скинь ссылку" },
-      { id: 4, user: people[3], unread: 0, last_message: "Фото" },
+      { id: 2, user: people[1], unread: 2, last_message: "скинь ссылку", last_id: 5 },
+      { id: 4, user: people[3], unread: 0, last_message: "Фото", last_id: 5 },
     ],
   });
   const commands = {
     platform: () => ({ os: params.has("phone") ? "android" : "linux", mobile: params.has("phone"), version: "0.1.0", global_hotkeys: false, overlay_on_top: false, tray: !params.has("notray"), has_builtin_api: false, crashed: params.has("crashed") }),
     settings: () => state.settings,
     update_settings: ({ settings }) => void (state.settings = settings),
+    linked: () => !params.has("nolink"),
     auth_state: () => (auth === "api" ? { step: "need_api" } : auth === "phone" ? { step: "need_phone" } : { step: "ready", me }),
     voice_state: () => state.voice,
     update_state: () => state.update,

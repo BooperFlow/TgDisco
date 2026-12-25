@@ -48,6 +48,12 @@ jobs:
       - run: mkdir -p ui/dist && touch ui/dist/index.html
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # Исправленные части grammers лежат отдельно от остального, и сами в проверки не попадают.
+      - name: Проверить исправления grammers
+        run: |
+          for part in mtproto session; do
+            CARGO_TARGET_DIR=target/vendor cargo test --lib --manifest-path "vendor/grammers-$part/Cargo.toml"
+          done
       # На одном ядре соединение обгоняет библиотеку, и без страховки вход зависает.
       - run: taskset -c 0 cargo test -p tgd-calls joins_a_channel
       - run: cargo build -p tgdisco
