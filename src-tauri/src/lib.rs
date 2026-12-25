@@ -162,6 +162,7 @@ pub fn run() {
             commands::restart_login,
             commands::qr_login,
             commands::log_out,
+            commands::known_overview,
             commands::overview,
             commands::channels,
             commands::voice_presence,

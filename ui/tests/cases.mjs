@@ -230,6 +230,9 @@ export default {
     await page.until(`(${names})[0] === "Rust по-русски"`, "порядок");
     await drag("Музыканты", "Вечерние катки", 0.5);
     await page.until(`document.querySelectorAll(".folder.open > .rail-item").length === 3`, "папка с двумя серверами");
+    // Всё стоит на одной линии, и значки не вылезают из папки.
+    assert.deepEqual(await page.run(`[...new Set([...document.querySelectorAll(".rail-item, .rail .avatar, .folder")].map((e) => e.getBoundingClientRect()).map((r) => r.left + r.width / 2))]`), [36]);
+    assert.equal(await page.run(`(() => { const f = document.querySelector(".folder").getBoundingClientRect(); return [...document.querySelectorAll(".folder .avatar")].every((e) => { const r = e.getBoundingClientRect(); return r.left > f.left && r.right < f.right && r.bottom < f.bottom; }); })()`), true);
     await page.shot("folders");
     await page.run(`void document.querySelector(".folder-button").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 80, clientY: 200 }))`);
     await page.click(".context-menu button", "Название");
@@ -514,6 +517,15 @@ export default {
     assert.equal(await back(), true, "сначала закрывается меню");
     await page.until(`!document.querySelector(".popover")`);
     assert.equal(await back(), false, "с пустого экрана сворачивается приложение");
+  },
+
+  "список серверов: прошлый виден сразу, свежий его сменяет": async (page, assert) => {
+    await page.open("?known");
+    const names = `[...document.querySelectorAll(".rail > .rail-item[title]")].filter((e) => !e.matches(".home, .add")).map((e) => e.title)`;
+    await page.until(`(${names}).length === 2 && !document.querySelector(".spinner")`, "прошлый список");
+    assert.equal(await page.run(`!!document.querySelector(".rail-item.unread")`), false);
+    await page.run(`void mock.answer()`);
+    await page.until(`(${names}).length === 3 && !!document.querySelector(".rail-item.unread")`, "свежий список");
   },
 
   "окно, открытое заново: всё то же, что в первом": async (page) => {

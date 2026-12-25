@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter};
 use tgd_shared::{
-    AppEvent, AuthState, CacheUsage, EVENT_NAME, PlatformInfo, ProxySettings, Settings,
+    AppEvent, AuthState, CacheUsage, EVENT_NAME, Overview, PlatformInfo, ProxySettings, Settings,
 };
 use tgd_telegram::{ApiCredentials, Listeners, Telegram, explain};
 
@@ -103,7 +103,23 @@ impl Core {
         self.auth.lock().clone()
     }
 
+    pub fn known_chats(&self) -> Option<Overview> {
+        let AuthState::Ready { me } = self.auth() else { return None };
+        self.store.chats(me.id)
+    }
+
+    pub fn remember_chats(&self, overview: &Overview) {
+        let AuthState::Ready { me } = self.auth() else { return };
+        if let Err(error) = self.store.save_chats(me.id, overview) {
+            tracing::warn!("список чатов не сохранён: {error:#}");
+        }
+    }
+
     pub fn set_auth(&self, state: AuthState) -> AuthState {
+        // Вышли или сеанс завершили с другого устройства: чужому здесь видеть нечего.
+        if !matches!(state, AuthState::Connecting | AuthState::Ready { .. }) {
+            self.store.forget_chats();
+        }
         *self.auth.lock() = state.clone();
         self.emit(AppEvent::Auth(state.clone()));
         self.notifier.settings_changed();

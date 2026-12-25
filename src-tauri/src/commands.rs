@@ -129,10 +129,17 @@ pub async fn log_out(core: Shared<'_>) -> Answer<()> {
 
 // -------------------------------------------------------------------- серверы и чаты
 
+/// Список с прошлого раза: его видно сразу, пока свежий идёт из Telegram.
+#[tauri::command]
+pub async fn known_overview(core: Shared<'_>) -> Answer<Option<Overview>> {
+    Ok(core.known_chats())
+}
+
 #[tauri::command]
 pub async fn overview(core: Shared<'_>) -> Answer<Overview> {
     let telegram = core.telegram().map_err(text)?;
     let overview = telegram.overview().await.map_err(text)?;
+    core.remember_chats(&overview);
     tauri::async_runtime::spawn(async move { telegram.hide_rooms().await });
     Ok(overview)
 }

@@ -112,6 +112,18 @@
   };
 
   const calls = [];
+  const chats = () => ({
+    servers: [
+      { id: -1001, title: "Вечерние катки", avatar: null, unread: 4, mentions: 0, forum: true, can_manage: true, call_active: true },
+      { id: -1003, title: "Старый клан", avatar: null, unread: 0, mentions: 0, forum: false, can_manage: false, call_active: false, archived: true },
+      { id: -1004, title: "Музыканты", avatar: null, unread: 0, mentions: 0, forum: false, can_manage: false, call_active: false, muted: true },
+      { id: -1002, title: "Rust по-русски", avatar: null, unread: 128, mentions: 1, forum: true, can_manage: false, call_active: false },
+    ],
+    directs: [
+      { id: 2, user: people[1], unread: 2, last_message: "скинь ссылку" },
+      { id: 4, user: people[3], unread: 0, last_message: "Фото" },
+    ],
+  });
   const commands = {
     platform: () => ({ os: params.has("phone") ? "android" : "linux", mobile: params.has("phone"), version: "0.1.0", global_hotkeys: false, overlay_on_top: false, tray: !params.has("notray"), has_builtin_api: false, crashed: params.has("crashed") }),
     settings: () => state.settings,
@@ -132,18 +144,15 @@
       outputs: [{ id: "hp", name: "Наушники Sony WH-1000XM4", is_default: false }, { id: "spk", name: "Колонки", is_default: true }],
       loopbacks: [{ id: "mon", name: "Звук системы", is_default: true }],
     }),
-    overview: () => ({
-      servers: [
-        { id: -1001, title: "Вечерние катки", avatar: null, unread: 4, mentions: 0, forum: true, can_manage: true, call_active: true },
-        { id: -1003, title: "Старый клан", avatar: null, unread: 0, mentions: 0, forum: false, can_manage: false, call_active: false, archived: true },
-        { id: -1004, title: "Музыканты", avatar: null, unread: 0, mentions: 0, forum: false, can_manage: false, call_active: false, muted: true },
-        { id: -1002, title: "Rust по-русски", avatar: null, unread: 128, mentions: 1, forum: true, can_manage: false, call_active: false },
-      ],
-      directs: [
-        { id: 2, user: people[1], unread: 2, last_message: "скинь ссылку" },
-        { id: 4, user: people[3], unread: 0, last_message: "Фото" },
-      ],
-    }),
+    known_overview: () => {
+      if (!params.has("known")) return null;
+      const { servers, directs } = chats();
+      return { servers: servers.slice(0, 3).map((s) => ({ ...s, unread: 0 })), directs };
+    },
+    overview: async () => {
+      if (params.has("known")) await new Promise((resume) => (window.mock.answer = resume));
+      return chats();
+    },
     // Telegram отдаёт новую тему в списке не сразу: первый запрос после создания её не видит.
     create_channel: ({ name }) => {
       state.fresh = { name, lists: 0 };

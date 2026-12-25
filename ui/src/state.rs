@@ -451,18 +451,34 @@ impl App {
             move || {
                 spawn_local(async move {
                     self.reloading.set(false);
-                    match api::call("overview", json!({})).await {
-                        Ok(overview) => self.overview.set(overview),
-                        Err(error) => self.toast(true, error),
-                    }
                     if !self.loaded.get_untracked() {
-                        self.loaded.set(true);
-                        self.open_requested().await;
+                        // Свежий список идёт из Telegram секунды; пока показываем прошлый.
+                        let known =
+                            api::call::<Option<Overview>>("known_overview", json!({})).await;
+                        if let Ok(Some(known)) = known {
+                            self.show_first(known).await;
+                        }
+                    }
+                    match api::call("overview", json!({})).await {
+                        Ok(overview) if self.loaded.get_untracked() => self.overview.set(overview),
+                        Ok(overview) => self.show_first(overview).await,
+                        Err(error) => {
+                            self.toast(true, error);
+                            if !self.loaded.get_untracked() {
+                                self.show_first(Overview::default()).await;
+                            }
+                        }
                     }
                 });
             },
             Duration::from_millis(delay),
         );
+    }
+
+    async fn show_first(self, overview: Overview) {
+        self.overview.set(overview);
+        self.loaded.set(true);
+        self.open_requested().await;
     }
 
     pub fn go(self, place: Place) {

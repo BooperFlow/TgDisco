@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use parking_lot::Mutex;
-use tgd_shared::Settings;
+use serde::{Deserialize, Serialize};
+use tgd_shared::{Overview, Settings};
 use tgd_telegram::ApiCredentials;
 
 pub struct Store {
@@ -62,6 +63,40 @@ impl Store {
     fn api_path(&self) -> PathBuf {
         self.folder.join("api.json")
     }
+
+    /// Список чатов с прошлого раза, если он принадлежит этому человеку.
+    pub fn chats(&self, owner: i64) -> Option<Overview> {
+        let known: KnownChats =
+            serde_json::from_slice(&std::fs::read(self.chats_path()).ok()?).ok()?;
+        (known.owner == owner).then_some(known.overview)
+    }
+
+    pub fn save_chats(&self, owner: i64, overview: &Overview) -> Result<()> {
+        let mut overview = overview.clone();
+        // Это верно считаные минуты, а показанное завтра обмануло бы.
+        overview.servers.iter_mut().for_each(|server| server.call_active = false);
+        overview.directs.iter_mut().for_each(|direct| direct.user.online = false);
+        let data = serde_json::to_vec(&KnownChats { owner, overview })?;
+        // Список перечитывают часто, а меняется он не всегда: память телефона бережём.
+        if std::fs::read(self.chats_path()).is_ok_and(|old| old == data) {
+            return Ok(());
+        }
+        write_private(&self.chats_path(), &data)
+    }
+
+    pub fn forget_chats(&self) {
+        let _ = std::fs::remove_file(self.chats_path());
+    }
+
+    fn chats_path(&self) -> PathBuf {
+        self.folder.join("chats.json")
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct KnownChats {
+    owner: i64,
+    overview: Overview,
 }
 
 pub fn builtin_api() -> Option<ApiCredentials> {
@@ -87,6 +122,40 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chats_are_shown_only_to_their_owner() {
+        let folder = std::env::temp_dir().join(format!("tgdisco-chats-{}", std::process::id()));
+        let store = Store::open(folder.clone());
+        assert_eq!(store.chats(1), None);
+        let server = tgd_shared::Server {
+            id: -1001,
+            title: "Вечерние катки".into(),
+            avatar: None,
+            unread: 4,
+            mentions: 0,
+            forum: true,
+            can_manage: true,
+            call_active: true,
+            muted: false,
+            archived: false,
+        };
+        let overview = Overview { servers: vec![server], directs: Vec::new() };
+        store.save_chats(1, &overview).unwrap();
+
+        let known = Store::open(folder.clone()).chats(1).unwrap();
+        assert_eq!((known.servers[0].unread, known.servers[0].call_active), (4, false));
+        assert_eq!(store.chats(2), None, "другому аккаунту список не показываем");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(folder.join("chats.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        store.forget_chats();
+        assert_eq!(store.chats(1), None);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn settings_survive_restart_and_stay_private() {
