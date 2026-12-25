@@ -318,6 +318,9 @@ fn Messages(draft: Draft) -> impl IntoView {
     let rows = Memo::new(move |_| app.messages.with(|messages| rows(messages)));
     // Расстояние до низа ленты переживает и новые сообщения внизу, и старые наверху.
     let below = StoredValue::new(0);
+    // От низа ленту уводит только человек: пачка новых сообщений растёт быстрее, чем браузер
+    // успевает сообщить о прокрутке.
+    let (follow, top) = (StoredValue::new(true), StoredValue::new(0));
     let edges = Memo::new(move |_| {
         app.messages.with(|m| (m.first().map(|m| m.id), m.last().map(|m| m.id)))
     });
@@ -326,10 +329,9 @@ fn Messages(draft: Draft) -> impl IntoView {
         request_animation_frame(move || {
             // Чат могли закрыть до следующего кадра.
             let Some(list) = list.try_get_untracked().flatten() else { return };
-            let at_bottom = below.get_value() <= list.client_height() + 60;
             let opened = previous.is_none_or(|(_, last)| last.is_none());
             let older = previous.is_some_and(|(first, last)| first != now.0 && last == now.1);
-            if opened || (at_bottom && !older) {
+            if opened || (follow.get_value() && !older) {
                 list.set_scroll_top(list.scroll_height());
             } else if older {
                 list.set_scroll_top(list.scroll_height() - below.get_value());
@@ -385,7 +387,14 @@ fn Messages(draft: Draft) -> impl IntoView {
             on:touchcancel=release
             on:scroll=move |_| {
                 let Some(list) = list.get_untracked() else { return };
-                below.set_value(list.scroll_height() - list.scroll_top());
+                let left = list.scroll_height() - list.scroll_top();
+                if left <= list.client_height() + 60 {
+                    follow.set_value(true);
+                } else if list.scroll_top() < top.get_value() {
+                    follow.set_value(false);
+                }
+                top.set_value(list.scroll_top());
+                below.set_value(left);
                 if list.scroll_top() < 200 {
                     app.load_older();
                 }

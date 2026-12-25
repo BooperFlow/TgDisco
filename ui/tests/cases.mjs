@@ -94,7 +94,7 @@ export default {
     await page.run(`void (document.querySelector(".composer").style.paddingBottom = "300px")`);
     await page.until(`${list}.clientHeight < ${height} - 200 && ${gap} < 2`, "низ виден и с клавиатурой");
     await page.run(`void (${list}.scrollTop -= 200)`);
-    await new Promise((resume) => setTimeout(resume, 700));
+    await new Promise((resume) => setTimeout(resume, 1500));
     await page.run(`void (document.querySelector(".composer").style.paddingBottom = "")`);
     await page.until(`${list}.clientHeight === ${height} && Math.abs(${gap} - 200) < 2`, "и место чтения не сбилось");
     await page.type(".composer textarea", "недописано");
